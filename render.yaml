@@ -2,8 +2,9 @@
 # Uso: Dashboard de Render -> New -> Blueprint -> conectar este repo.
 services:
   - type: web
-    name: discord-lite
+    name: dslite
     runtime: docker
+    plan: free # Sin esto Render crea el plan pago 0.5c-512mb por defecto
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /health
