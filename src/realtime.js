@@ -138,6 +138,20 @@ export class RealtimeHub {
     if (client.voice && (client.voice.serverId !== serverId || client.voice.channelId !== channelId)) {
       this.leaveVoice(client);
     }
+    // Una sola sesión de voz por usuario: si el mismo usuario ya estaba en un
+    // canal desde otro dispositivo/pestaña, esa sesión anterior sale (si no,
+    // se escucha a sí mismo con delay a través de la otra sesión).
+    for (const other of [...this.clients]) {
+      if (other !== client && other.userId === client.userId && other.voice) {
+        const prev = other.voice;
+        other.voice = null;
+        this.send(other, "VOICE_ERROR", { message: "Tu sesión de voz se movió a otro dispositivo.", kicked: true });
+        this.broadcast(prev.serverId, "VOICE_STATE", {
+          user_id: other.userId, client_id: other.clientId,
+          server_id: prev.serverId, channel_id: prev.channelId, joined: false,
+        });
+      }
+    }
     client.voice = { serverId, channelId };
 
     const peers = [...this.clients]

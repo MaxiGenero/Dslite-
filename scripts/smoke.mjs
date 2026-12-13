@@ -58,8 +58,8 @@ assert(invite.status === 201, "ana invita a beto");
 
 const wsEvents = [];
 const ws = new WebSocket(`ws://127.0.0.1:3000/ws?token=${b.data.token}`);
-await new Promise((resolve, reject) => { ws.on("open", resolve); ws.on("error", reject); });
 ws.on("message", (raw) => wsEvents.push(JSON.parse(raw.toString())));
+await new Promise((resolve, reject) => { ws.on("open", resolve); ws.on("error", reject); });
 await new Promise((r) => setTimeout(r, 200));
 assert(wsEvents[0]?.type === "READY", "WS conecta y recibe READY");
 
@@ -84,8 +84,8 @@ console.log("7) Voz: presencia + señalización WebRTC (sin audio real)");
 // ana también conecta por WS (beto ya tiene su socket abierto desde el paso 4).
 const anaEvents = [];
 const anaWs = new WebSocket(`ws://127.0.0.1:3000/ws?token=${a.data.token}`);
-await new Promise((resolve, reject) => { anaWs.on("open", resolve); anaWs.on("error", reject); });
 anaWs.on("message", (raw) => anaEvents.push(JSON.parse(raw.toString())));
+await new Promise((resolve, reject) => { anaWs.on("open", resolve); anaWs.on("error", reject); });
 await new Promise((r) => setTimeout(r, 200));
 const anaClientId = anaEvents[0]?.data?.client_id;
 assert(anaEvents[0]?.type === "READY" && anaClientId, "ana conecta por WS y recibe su client_id");
@@ -152,6 +152,26 @@ assert(
   "ana ve que beto salió del canal de voz",
 );
 
+// Una sola sesión de voz por usuario: si ana entra desde otro socket,
+// el servidor expulsa al primero (si no, se escucha a sí misma).
+const anaWs2 = new WebSocket(`ws://127.0.0.1:3000/ws?token=${a.data.token}`);
+await new Promise((resolve, reject) => { anaWs2.on("open", resolve); anaWs2.on("error", reject); });
+await new Promise((r) => setTimeout(r, 200));
+anaWs2.send(JSON.stringify({
+  type: "VOICE_JOIN",
+  data: { server_id: server.data.id, channel_id: voiceCh.data.id },
+}));
+await new Promise((r) => setTimeout(r, 300));
+assert(
+  anaEvents.some((e) => e.type === "VOICE_ERROR" && e.data.kicked === true),
+  "la segunda sesión de ana expulsa a la primera de la voz",
+);
+assert(
+  wsEvents.some((e) => e.type === "VOICE_STATE" && !e.data.joined && e.data.client_id === anaClientId),
+  "beto ve salir la sesión vieja de ana",
+);
+anaWs2.close();
+
 ws.send(JSON.stringify({
   type: "TYPING",
   data: { server_id: server.data.id, channel_id: channelId },
@@ -166,8 +186,8 @@ console.log("8) Invitación a canal de voz + llamada directa entre usuarios");
 const outsider = await api("POST", "/auth/register", { body: { username: `outsider_${suffix}`, password: "password123" } });
 const outEvents = [];
 const outWs = new WebSocket(`ws://127.0.0.1:3000/ws?token=${outsider.data.token}`);
-await new Promise((resolve, reject) => { outWs.on("open", resolve); outWs.on("error", reject); });
 outWs.on("message", (raw) => outEvents.push(JSON.parse(raw.toString())));
+await new Promise((resolve, reject) => { outWs.on("open", resolve); outWs.on("error", reject); });
 await new Promise((r) => setTimeout(r, 200));
 
 anaWs.send(JSON.stringify({ type: "VOICE_INVITE", data: { to_user_id: b.data.user.id, server_id: server.data.id, channel_id: voiceCh.data.id } }));

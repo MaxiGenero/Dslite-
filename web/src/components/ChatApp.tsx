@@ -659,6 +659,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   }
 
   async function handleDmSignal(d: DmSignalData) {
+    if (d.from_user_id === user.id) return; // nunca audio de mi propia cuenta (otra pestaña)
     const call = dmCallRef.current;
     if (!call || call.callId !== d.call_id) return;
     try {
@@ -1077,9 +1078,12 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
               ...prev.filter((v) => v.channel_id !== d.channel_id),
               ...d.peers.map((p) => ({ user_id: p.user_id, client_id: p.client_id, channel_id: d.channel_id })),
             ]);
-            // El recién llegado inicia la conexión con cada uno de los presentes.
+            // El recién llegado inicia la conexión con cada uno de los presentes
+            // (nunca con su propia cuenta desde otra pestaña: se escucharía a sí mismo).
             d.peers.forEach((p) => {
-              if (p.client_id !== myClientIdRef.current) createPeerConnection(p.user_id, p.client_id, true);
+              if (p.client_id !== myClientIdRef.current && p.user_id !== user.id) {
+                createPeerConnection(p.user_id, p.client_id, true);
+              }
             });
             break;
           }
@@ -1098,9 +1102,11 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
             }
             break;
           }
-          case "SIGNAL":
-            void handleSignal(data as SignalData);
+          case "SIGNAL": {
+            const sd = data as SignalData;
+            if (sd.from_user_id !== user.id) void handleSignal(sd);
             break;
+          }
           case "TYPING": {
             const d = data as { user_id: number; client_id: number; server_id: number; channel_id: number };
             if (d.server_id !== selectedServerIdRef.current || d.client_id === myClientIdRef.current) break;
@@ -1111,8 +1117,12 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
             break;
           }
           case "VOICE_ERROR": {
-            setVoiceError((data as { message: string }).message);
+            const d = data as { message: string; kicked?: boolean };
+            setVoiceError(d.message);
             leaveVoice();
+            if (d.kicked) {
+              pushToast({ title: "Sesión de voz movida", text: "Entraste al canal de voz desde otro dispositivo o pestaña: esta sesión salió del canal." });
+            }
             break;
           }
         }

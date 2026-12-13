@@ -49,8 +49,8 @@ try {
   console.log("3) WebSocket del front (proxy /ws) + mensaje en tiempo real");
   const events = [];
   const ws = new WebSocket(`${WS_BASE}/ws?token=${token}`);
-  await new Promise((resolve, reject) => { ws.on("open", resolve); ws.on("error", reject); });
   ws.on("message", (raw) => events.push(JSON.parse(raw.toString())));
+  await new Promise((resolve, reject) => { ws.on("open", resolve); ws.on("error", reject); });
   await new Promise((r) => setTimeout(r, 200));
   assert(events[0]?.type === "READY", "WS vía proxy del front recibe READY");
 
