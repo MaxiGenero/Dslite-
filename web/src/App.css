@@ -795,3 +795,20 @@
   border-radius: var(--ds-radius-md);
 }
 [data-theme="winamp"] .voice-video-tile { border: 2px outset #9a9a9a; }
+
+/* ── Configuración de sonido ───────────────────────────────────────────── */
+
+.audio-settings { display: flex; flex-direction: column; gap: var(--ds-space-3); }
+.audio-settings__row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: var(--ds-font-size-sm);
+  font-weight: var(--ds-font-weight-medium);
+}
+.audio-settings__row span { color: var(--ds-color-text-muted); font-size: var(--ds-font-size-xs); }
+.audio-settings input[type="range"] {
+  width: 100%;
+  accent-color: var(--ds-color-brand-500);
+  margin-top: calc(-1 * var(--ds-space-2));
+}

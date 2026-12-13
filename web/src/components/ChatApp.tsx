@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { Alert, Avatar, Badge, Button, Input, Modal, Select, type BadgeTone } from "@ds/components/index.ts";
+import { Alert, Avatar, Badge, Button, Checkbox, Input, Modal, Select, type BadgeTone } from "@ds/components/index.ts";
 import {
   ApiError,
   api,
@@ -52,6 +52,37 @@ interface Toast {
   actionLabel?: string;
   onAction?: () => void;
   durationMs?: number;
+}
+
+interface AudioSettings {
+  micDeviceId: string;
+  outputDeviceId: string;
+  micGain: number; // 0.5 – 2 (1 = 100%)
+  remoteVolume: number; // 0 – 1
+  echoCancellation: boolean;
+  noiseSuppression: boolean;
+  autoGainControl: boolean;
+}
+
+const AUDIO_KEY = "dslite.audio";
+const DEFAULT_AUDIO: AudioSettings = {
+  micDeviceId: "",
+  outputDeviceId: "",
+  micGain: 1,
+  remoteVolume: 1,
+  echoCancellation: true,
+  noiseSuppression: true,
+  autoGainControl: true,
+};
+
+function loadAudioSettings(): AudioSettings {
+  try {
+    const raw = localStorage.getItem(AUDIO_KEY) ?? localStorage.getItem("discord-lite.audio");
+    if (!raw) return DEFAULT_AUDIO;
+    return { ...DEFAULT_AUDIO, ...(JSON.parse(raw) as Partial<AudioSettings>) };
+  } catch {
+    return DEFAULT_AUDIO;
+  }
 }
 
 function peerKey(userId: number, clientId: number): string {
@@ -138,6 +169,9 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   const [dmDeafened, setDmDeafened] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteTargetId, setInviteTargetId] = useState<number | null>(null);
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(loadAudioSettings);
+  const [audioSettingsOpen, setAudioSettingsOpen] = useState(false);
+  const [audioDevices, setAudioDevices] = useState<{ mics: MediaDeviceInfo[]; outputs: MediaDeviceInfo[] }>({ mics: [], outputs: [] });
   const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
   const [remoteVideos, setRemoteVideos] = useState<Record<string, MediaStream>>({});
   const [watchingKey, setWatchingKey] = useState<string | null>(null);
@@ -185,6 +219,8 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   const pendingDmOfferRef = useRef<unknown>(null);
   const pendingDmIceRef = useRef<unknown[]>([]);
   const screenStreamRef = useRef<MediaStream | null>(null);
+  const voiceMicChainRef = useRef<{ stream: MediaStream; gain: GainNode } | null>(null);
+  const dmMicChainRef = useRef<{ stream: MediaStream; gain: GainNode } | null>(null);
 
   useEffect(() => { selectedServerIdRef.current = selectedServerId; }, [selectedServerId]);
   useEffect(() => { selectedChannelIdRef.current = selectedChannelId; }, [selectedChannelId]);
@@ -199,6 +235,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     ? new Set(voiceUsers.filter((v) => v.channel_id === currentChannel.id && v.client_id !== myClientIdRef.current).map((v) => v.user_id)).size
     : 0;
   const watchingStream = watchingKey === "me" ? screenStream : watchingKey ? (remoteVideos[watchingKey] ?? null) : null;
+  const canPickOutput = typeof HTMLAudioElement !== "undefined" && "setSinkId" in HTMLAudioElement.prototype;
 
   const handleError = useCallback((err: unknown) => {
     if (err instanceof ApiError && err.status === 401) {
@@ -245,15 +282,83 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     sendWs("SIGNAL", { to_client_id: toClientId, kind, payload });
   }
 
-  // Analizador de nivel de audio por stream (para resaltar quién habla).
-  function ensureAnalyser(key: string, stream: MediaStream) {
+  // Analizador de nivel de audio (desde un stream o desde un nodo, ej. la ganancia).
+  function ensureAnalyser(key: string, source: MediaStream | AudioNode) {
     if (analysersRef.current.has(key)) return;
     const ctx = (audioCtxRef.current ??= new AudioContext());
+    if (ctx.state === "suspended") void ctx.resume().catch(() => undefined);
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 512;
-    ctx.createMediaStreamSource(stream).connect(analyser);
+    if (source instanceof MediaStream) ctx.createMediaStreamSource(source).connect(analyser);
+    else source.connect(analyser);
     analysersRef.current.set(key, analyser);
   }
+
+  // Micrófono con la configuración elegida (dispositivo + cancelaciones).
+  async function acquireMic(): Promise<MediaStream> {
+    return navigator.mediaDevices.getUserMedia({
+      audio: {
+        deviceId: audioSettings.micDeviceId ? { exact: audioSettings.micDeviceId } : undefined,
+        echoCancellation: audioSettings.echoCancellation,
+        noiseSuppression: audioSettings.noiseSuppression,
+        autoGainControl: audioSettings.autoGainControl,
+        channelCount: 1,
+      },
+    });
+  }
+
+  // Cadena de ganancia del micrófono: lo que se transmite es el stream
+  // procesado (con el volumen elegido), no el crudo.
+  function buildMicChain(stream: MediaStream): { stream: MediaStream; gain: GainNode } {
+    const ctx = (audioCtxRef.current ??= new AudioContext());
+    if (ctx.state === "suspended") void ctx.resume().catch(() => undefined);
+    const source = ctx.createMediaStreamSource(stream);
+    const gain = ctx.createGain();
+    gain.gain.value = audioSettings.micGain;
+    const dest = ctx.createMediaStreamDestination();
+    source.connect(gain);
+    gain.connect(dest);
+    return { stream: dest.stream, gain };
+  }
+
+  async function refreshAudioDevices() {
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      setAudioDevices({
+        mics: devices.filter((d) => d.kind === "audioinput"),
+        outputs: devices.filter((d) => d.kind === "audiooutput"),
+      });
+    } catch {
+      // Sin permiso todavía: la lista puede venir sin etiquetas.
+    }
+  }
+
+  function applyAudioOutput(el: HTMLAudioElement | null) {
+    if (!el) return;
+    el.volume = audioSettings.remoteVolume;
+    const setSink = (el as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }).setSinkId;
+    if (setSink && audioSettings.outputDeviceId) {
+      void setSink.call(el, audioSettings.outputDeviceId).catch(() => undefined);
+    }
+  }
+
+  useEffect(() => {
+    localStorage.setItem(AUDIO_KEY, JSON.stringify(audioSettings));
+  }, [audioSettings]);
+
+  useEffect(() => {
+    const ctx = audioCtxRef.current;
+    if (!ctx) return;
+    [voiceMicChainRef.current, dmMicChainRef.current].forEach((chain) => {
+      chain?.gain.gain.setTargetAtTime(audioSettings.micGain, ctx.currentTime, 0.03);
+    });
+  }, [audioSettings.micGain]);
+
+  useEffect(() => {
+    document.querySelectorAll<HTMLAudioElement>("audio[data-voice-volume]").forEach((el) => applyAudioOutput(el));
+    // Se reaplica al montar audios nuevos (cambio de canal/llamada).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [audioSettings.remoteVolume, audioSettings.outputDeviceId, joinedVoiceId, dmCall?.callId]);
 
   function closePeer(key: string) {
     const pc = peersRef.current.get(key);
@@ -284,7 +389,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
     peersRef.current.set(key, pc);
 
-    const stream = localStreamRef.current;
+    const stream = voiceMicChainRef.current?.stream ?? localStreamRef.current;
     if (stream) stream.getTracks().forEach((track) => pc.addTrack(track, stream));
     attachScreenTracks(pc);
 
@@ -349,6 +454,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     setMuted(false);
     setDeafened(false);
     setSpeaking({});
+    voiceMicChainRef.current = null;
     analysersRef.current.clear();
     void audioCtxRef.current?.close().catch(() => undefined);
     audioCtxRef.current = null;
@@ -367,7 +473,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     setJoiningVoice(true);
     try {
       if (!localStreamRef.current) {
-        localStreamRef.current = await navigator.mediaDevices.getUserMedia({ audio: true });
+        localStreamRef.current = await acquireMic();
       }
       // Si venía de otro canal, las conexiones viejas ya no sirven.
       stopScreenShare();
@@ -380,7 +486,10 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
       setJoinedVoiceId(channel.id);
       setMuted(false);
       setDeafened(false);
-      if (localStreamRef.current) ensureAnalyser("me", localStreamRef.current);
+      if (localStreamRef.current) {
+        voiceMicChainRef.current = buildMicChain(localStreamRef.current);
+        ensureAnalyser("me", voiceMicChainRef.current.gain);
+      }
       localStreamRef.current.getAudioTracks().forEach((track) => { track.enabled = true; });
       sendWs("VOICE_JOIN", { server_id: serverId, channel_id: channel.id });
     } catch (err) {
@@ -438,6 +547,8 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     pendingDmOfferRef.current = null;
     pendingDmIceRef.current = [];
     analysersRef.current.delete("me-dm");
+    [...analysersRef.current.keys()].filter((k) => k.startsWith("dm:")).forEach((k) => analysersRef.current.delete(k));
+    dmMicChainRef.current = null;
     setDmRemoteStream(null);
     setDmMuted(false);
     setDmDeafened(false);
@@ -453,7 +564,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   function createDmPeer(peerUserId: number, callId: string, initiator: boolean): RTCPeerConnection {
     const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
     dmPcRef.current = pc;
-    const stream = dmStreamRef.current;
+    const stream = dmMicChainRef.current?.stream ?? dmStreamRef.current;
     if (stream) stream.getTracks().forEach((track) => pc.addTrack(track, stream));
     pc.onicecandidate = (e) => {
       if (e.candidate) {
@@ -490,13 +601,14 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     }
     let stream: MediaStream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await acquireMic();
     } catch {
       pushToast({ title: "Llamada directa", text: "No se pudo acceder al micrófono (permiso denegado o sin HTTPS)." });
       return;
     }
     dmStreamRef.current = stream;
-    ensureAnalyser("me-dm", stream);
+    dmMicChainRef.current = buildMicChain(stream);
+    ensureAnalyser("me-dm", dmMicChainRef.current.gain);
     const callId = `dm-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
     updateDmCall({ callId, peerUserId: target.id, peerName: target.display_name, phase: "ringing-out" });
     createDmPeer(target.id, callId, true);
@@ -508,14 +620,15 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     if (!call || call.phase !== "ringing-in") return;
     let stream: MediaStream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await acquireMic();
     } catch {
       pushToast({ title: "Llamada directa", text: "No se pudo acceder al micrófono (permiso denegado o sin HTTPS)." });
       endDmCall("declined");
       return;
     }
     dmStreamRef.current = stream;
-    ensureAnalyser("me-dm", stream);
+    dmMicChainRef.current = buildMicChain(stream);
+    ensureAnalyser("me-dm", dmMicChainRef.current.gain);
     updateDmCall({ ...call, phase: "connecting" });
     const pc = createDmPeer(call.peerUserId, call.callId, false);
     const offer = pendingDmOfferRef.current;
@@ -1403,6 +1516,15 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
           <button
             type="button"
             className="icon-btn"
+            title="Configuración de sonido"
+            aria-label="Abrir configuración de sonido"
+            onClick={() => { setAudioSettingsOpen(true); void refreshAudioDevices(); }}
+          >
+            ⚙️
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
             title="Editar tu nombre"
             aria-label="Editar tu nombre para mostrar"
             onClick={() => { setProfileName(user.display_name); setModalError(null); setProfileOpen(true); }}
@@ -1828,8 +1950,10 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
             key={key}
             autoPlay
             muted={deafened}
+            data-voice-volume="true"
             ref={(el) => {
               if (el && el.srcObject !== stream) el.srcObject = stream;
+              applyAudioOutput(el);
             }}
           />
         ))}
@@ -1898,8 +2022,10 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
           <audio
             autoPlay
             muted={dmDeafened}
+            data-voice-volume="true"
             ref={(el) => {
               if (el && dmRemoteStream && el.srcObject !== dmRemoteStream) el.srcObject = dmRemoteStream;
+              applyAudioOutput(el);
             }}
           />
         </div>
@@ -2126,6 +2252,91 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
             }}
           />
         )}
+      </Modal>
+
+      <Modal
+        open={audioSettingsOpen}
+        onClose={() => setAudioSettingsOpen(false)}
+        title="Configuración de sonido"
+        footer={
+          <Button type="button" onClick={() => setAudioSettingsOpen(false)}>Listo</Button>
+        }
+      >
+        <div className="audio-settings">
+          <Select
+            label="Micrófono"
+            options={[
+              { value: "", label: "Predeterminado del sistema" },
+              ...audioDevices.mics.map((d, i) => ({
+                value: d.deviceId,
+                label: d.label || `Micrófono ${i + 1}`,
+              })),
+            ]}
+            defaultValue={audioSettings.micDeviceId}
+            onChange={(e) => setAudioSettings((s) => ({ ...s, micDeviceId: e.target.value }))}
+          />
+          {canPickOutput && (
+            <Select
+              label="Parlantes / salida de audio"
+              options={[
+                { value: "", label: "Predeterminado del sistema" },
+                ...audioDevices.outputs.map((d, i) => ({
+                  value: d.deviceId,
+                  label: d.label || `Salida ${i + 1}`,
+                })),
+              ]}
+              defaultValue={audioSettings.outputDeviceId}
+              onChange={(e) => setAudioSettings((s) => ({ ...s, outputDeviceId: e.target.value }))}
+            />
+          )}
+
+          <div className="audio-settings__row">
+            <label htmlFor="audio-mic-gain">Ganancia del micrófono</label>
+            <span>{Math.round(audioSettings.micGain * 100)}%</span>
+          </div>
+          <input
+            id="audio-mic-gain"
+            type="range" min={0.5} max={2} step={0.05}
+            value={audioSettings.micGain}
+            onChange={(e) => setAudioSettings((s) => ({ ...s, micGain: parseFloat(e.target.value) }))}
+          />
+
+          <div className="audio-settings__row">
+            <label htmlFor="audio-remote-volume">Volumen de las voces</label>
+            <span>{Math.round(audioSettings.remoteVolume * 100)}%</span>
+          </div>
+          <input
+            id="audio-remote-volume"
+            type="range" min={0} max={1} step={0.01}
+            value={audioSettings.remoteVolume}
+            onChange={(e) => setAudioSettings((s) => ({ ...s, remoteVolume: parseFloat(e.target.value) }))}
+          />
+
+          <Checkbox
+            label="Cancelación de eco"
+            description="Evita que tu voz vuelva por tus parlantes (recomendado)."
+            checked={audioSettings.echoCancellation}
+            onChange={(e) => setAudioSettings((s) => ({ ...s, echoCancellation: e.target.checked }))}
+          />
+          <Checkbox
+            label="Supresión de ruido"
+            description="Reduce ruidos de fondo (ventilador, teclado)."
+            checked={audioSettings.noiseSuppression}
+            onChange={(e) => setAudioSettings((s) => ({ ...s, noiseSuppression: e.target.checked }))}
+          />
+          <Checkbox
+            label="Ganancia automática"
+            description="Iguala tu volumen automáticamente. Desactivála si te escuchan muy bajo."
+            checked={audioSettings.autoGainControl}
+            onChange={(e) => setAudioSettings((s) => ({ ...s, autoGainControl: e.target.checked }))}
+          />
+
+          <p className="modal-hint">
+            El dispositivo, el eco y el ruido se aplican al (re)unirte a un canal o llamada;
+            la ganancia y el volumen son inmediatos. Tip anti-eco: auriculares y una sola
+            sesión abierta a la vez (pestaña o app, no las dos a la vez).
+          </p>
+        </div>
       </Modal>
 
       <Modal
