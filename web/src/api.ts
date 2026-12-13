@@ -14,6 +14,8 @@ export interface Server {
   id: number;
   name: string;
   owner_id: number;
+  is_public?: boolean;
+  member_count?: number;
   role?: MemberRole;
   created_at?: string;
 }
@@ -160,9 +162,16 @@ export const api = {
     request<User>("/users/me", { method: "PATCH", body: JSON.stringify({ display_name: displayName }) }),
 
   listServers: () => request<Server[]>("/servers"),
-  createServer: (name: string) => request<Server>("/servers", json({ name })),
-  renameServer: (serverId: number, name: string) =>
-    request<Server>(`/servers/${serverId}`, { method: "PATCH", body: JSON.stringify({ name }) }),
+  discoverServers: (search: string) =>
+    request<Server[]>(`/servers/discover?limit=50${search.trim() ? `&search=${encodeURIComponent(search.trim())}` : ""}`),
+  joinServer: (serverId: number) => request<Server>(`/servers/${serverId}/join`, { method: "POST", body: "{}" }),
+  createServer: (name: string, isPublic = false) =>
+    request<Server>("/servers", json({ name, is_public: isPublic })),
+  renameServer: (serverId: number, name: string, isPublic?: boolean) =>
+    request<Server>(`/servers/${serverId}`, {
+      method: "PATCH",
+      body: JSON.stringify(isPublic === undefined ? { name } : { name, is_public: isPublic }),
+    }),
   deleteServer: (serverId: number) =>
     request<void>(`/servers/${serverId}`, { method: "DELETE" }),
 

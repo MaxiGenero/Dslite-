@@ -200,6 +200,12 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   const [editChannelTopic, setEditChannelTopic] = useState("");
   const [profileOpen, setProfileOpen] = useState(false);
   const [profileName, setProfileName] = useState("");
+  const [createServerPublic, setCreateServerPublic] = useState(false);
+  const [renameServerPublic, setRenameServerPublic] = useState(false);
+  const [discoverOpen, setDiscoverOpen] = useState(false);
+  const [discoverQuery, setDiscoverQuery] = useState("");
+  const [discoverResults, setDiscoverResults] = useState<Server[]>([]);
+  const [discoverLoading, setDiscoverLoading] = useState(false);
 
   const selectedServerIdRef = useRef<number | null>(null);
   const selectedChannelIdRef = useRef<number | null>(null);
@@ -1132,11 +1138,12 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     setModalLoading(true);
     setModalError(null);
     try {
-      const server = await api.createServer(newServerName.trim());
+      const server = await api.createServer(newServerName.trim(), createServerPublic);
       setServers((prev) => [...prev, server]);
       setSelectedServerId(server.id);
       setServerModalOpen(false);
       setNewServerName("");
+      setCreateServerPublic(false);
     } catch (err) {
       setModalError(err instanceof ApiError ? err.message : "No se pudo crear el servidor.");
     } finally {
@@ -1186,7 +1193,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     setModalLoading(true);
     setModalError(null);
     try {
-      const updated = await api.renameServer(currentServer.id, renameServerName.trim());
+      const updated = await api.renameServer(currentServer.id, renameServerName.trim(), renameServerPublic);
       setServers((prev) => prev.map((s) => (s.id === updated.id ? { ...s, ...updated } : s)));
       setRenameServerOpen(false);
     } catch (err) {
@@ -1221,6 +1228,40 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
       setProfileOpen(false);
     } catch (err) {
       setModalError(err instanceof ApiError ? err.message : "No se pudo guardar tu nombre.");
+    } finally {
+      setModalLoading(false);
+    }
+  }
+
+  async function loadDiscover(q: string) {
+    setDiscoverLoading(true);
+    setModalError(null);
+    try {
+      setDiscoverResults(await api.discoverServers(q));
+    } catch (err) {
+      setModalError(err instanceof ApiError ? err.message : "No se pudo buscar servidores.");
+    } finally {
+      setDiscoverLoading(false);
+    }
+  }
+
+  async function openDiscover() {
+    setDiscoverOpen(true);
+    setDiscoverQuery("");
+    await loadDiscover("");
+  }
+
+  async function joinDiscovered(server: Server) {
+    setModalLoading(true);
+    setModalError(null);
+    try {
+      const joined = await api.joinServer(server.id);
+      setDiscoverOpen(false);
+      await reloadServers();
+      setSelectedServerId(joined.id);
+      pushToast({ title: "Servidor nuevo", text: `Te uniste a “${joined.name}”. ¡A explorar!`, durationMs: 6000 });
+    } catch (err) {
+      setModalError(err instanceof ApiError ? err.message : "No te pudiste unir a este servidor.");
     } finally {
       setModalLoading(false);
     }
@@ -1334,6 +1375,15 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
         >
           +
         </button>
+        <button
+          type="button"
+          className="rail-server rail-server--discover"
+          title="Descubrir servidores públicos"
+          aria-label="Descubrir servidores públicos"
+          onClick={() => { void openDiscover(); }}
+        >
+          🧭
+        </button>
       </nav>
 
       {/* ── Sidebar: canales + usuario ─────────────────────────────────── */}
@@ -1348,6 +1398,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
       <aside className={`sidebar${mobileSidebarOpen ? " sidebar--open" : ""}`}>
         <div className="sidebar-header">
           <span className="sidebar-title">{currentServer?.name ?? "DSlite"}</span>
+          {currentServer?.is_public && <Badge tone="info">Público</Badge>}
           {currentServer?.role && <Badge tone={ROLE_TONE[currentServer.role]}>{ROLE_LABEL[currentServer.role]}</Badge>}
         </div>
 
@@ -1356,7 +1407,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
             {canManage && (
               <Button
                 type="button" variant="ghost" size="sm"
-                onClick={() => { setRenameServerName(currentServer.name); setModalError(null); setRenameServerOpen(true); }}
+                onClick={() => { setRenameServerName(currentServer.name); setRenameServerPublic(Boolean(currentServer.is_public)); setModalError(null); setRenameServerOpen(true); }}
               >
                 ✏️ Renombrar
               </Button>
@@ -2054,6 +2105,12 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
           onKeyDown={enterSubmits(() => { void submitCreateServer(); })}
           placeholder="Ej.: Mi Comunidad"
         />
+        <Checkbox
+          label="Servidor público"
+          description="Cualquiera puede encontrarlo en Descubrir y unirse sin invitación."
+          checked={createServerPublic}
+          onChange={(e) => setCreateServerPublic(e.target.checked)}
+        />
       </Modal>
 
       <Modal
@@ -2137,6 +2194,12 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
           value={renameServerName}
           onChange={(e) => setRenameServerName(e.target.value)}
           onKeyDown={enterSubmits(() => { void submitRenameServer(); })}
+        />
+        <Checkbox
+          label="Servidor público"
+          description="Cualquiera puede encontrarlo en Descubrir y unirse sin invitación."
+          checked={renameServerPublic}
+          onChange={(e) => setRenameServerPublic(e.target.checked)}
         />
       </Modal>
 
@@ -2337,6 +2400,49 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
             sesión abierta a la vez (pestaña o app, no las dos a la vez).
           </p>
         </div>
+      </Modal>
+
+      <Modal
+        open={discoverOpen}
+        onClose={() => setDiscoverOpen(false)}
+        title="Descubrir servidores públicos"
+        footer={
+          <Button type="button" variant="ghost" onClick={() => setDiscoverOpen(false)}>Cerrar</Button>
+        }
+      >
+        {modalError && <Alert tone="danger">{modalError}</Alert>}
+        <div className="discover-search">
+          <Input
+            label="Buscar por nombre"
+            autoFocus
+            value={discoverQuery}
+            onChange={(e) => setDiscoverQuery(e.target.value)}
+            onKeyDown={enterSubmits(() => { void loadDiscover(discoverQuery); })}
+            placeholder="Ej.: música, gaming, estudio…"
+          />
+          <Button type="button" loading={discoverLoading} onClick={() => { void loadDiscover(discoverQuery); }}>
+            Buscar
+          </Button>
+        </div>
+        {discoverLoading && <p className="modal-hint">Buscando servidores públicos…</p>}
+        {!discoverLoading && discoverResults.length === 0 && (
+          <p className="modal-hint">Sin resultados. Probá con otro nombre o dejá el buscador vacío para ver todos.</p>
+        )}
+        <ul className="discover-list">
+          {discoverResults.map((s) => (
+            <li key={s.id} className="discover-row">
+              <span className="discover-initials" aria-hidden="true">{initials(s.name)}</span>
+              <div className="discover-row__info">
+                <strong>{s.name}</strong>
+                <span>{s.member_count ?? 0} miembro{(s.member_count ?? 0) === 1 ? "" : "s"}</span>
+              </div>
+              <Badge tone="info">Público</Badge>
+              <Button type="button" size="sm" loading={modalLoading} onClick={() => { void joinDiscovered(s); }}>
+                Unirme
+              </Button>
+            </li>
+          ))}
+        </ul>
       </Modal>
 
       <Modal

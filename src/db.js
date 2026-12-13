@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS servers (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   name       TEXT NOT NULL,
   owner_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  is_public  INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -58,6 +59,11 @@ CREATE INDEX IF NOT EXISTS idx_messages_channel_id ON messages(channel_id, id);
 CREATE INDEX IF NOT EXISTS idx_channels_server     ON channels(server_id);
 CREATE INDEX IF NOT EXISTS idx_members_user        ON server_members(user_id);
 `);
+
+// Migración para bases ya creadas: servidores públicos descubribles (default privado).
+if (!db.prepare("PRAGMA table_info(servers)").all().some((c) => c.name === "is_public")) {
+  db.exec("ALTER TABLE servers ADD COLUMN is_public INTEGER NOT NULL DEFAULT 0");
+}
 
 export const q = {
   userById: db.prepare("SELECT id, username, display_name, created_at FROM users WHERE id = ?"),

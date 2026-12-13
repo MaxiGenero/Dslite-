@@ -205,6 +205,34 @@ assert(
   "beto se entera de que la llamada directa terminó",
 );
 
+console.log("9) Servidores públicos: descubrir y unirse sin invitación");
+const pubName = `Plaza Publica ${suffix}`;
+const pub = await api("POST", "/servers", { token: a.data.token, body: { name: pubName, is_public: true } });
+assert(pub.status === 201 && pub.data.is_public === true, "ana crea un servidor público");
+
+const searchQ = encodeURIComponent(pubName);
+const found = await api("GET", `/servers/discover?search=${searchQ}`, { token: b.data.token });
+assert(
+  found.data.some((s) => s.id === pub.data.id && s.member_count === 1),
+  "beto encuentra el servidor público buscando (con conteo de miembros)",
+);
+const foundOut = await api("GET", `/servers/discover?search=${searchQ}`, { token: outsider.data.token });
+assert(foundOut.data.some((s) => s.id === pub.data.id), "un usuario ajeno también lo ve en Descubrir");
+
+const joined = await api("POST", `/servers/${pub.data.id}/join`, { token: b.data.token, body: {} });
+assert(joined.status === 201 && joined.data.role === "member", "beto se une sin invitación");
+const joinedAgain = await api("POST", `/servers/${pub.data.id}/join`, { token: b.data.token, body: {} });
+assert(joinedAgain.status === 409, "unirse dos veces → 409");
+const foundAfter = await api("GET", `/servers/discover?search=${searchQ}`, { token: b.data.token });
+assert(!foundAfter.data.some((s) => s.id === pub.data.id), "ya siendo miembro, no aparece en Descubrir");
+
+const madePrivate = await api("PATCH", `/servers/${pub.data.id}`, { token: a.data.token, body: { is_public: false } });
+assert(madePrivate.status === 200 && madePrivate.data.is_public === false, "ana vuelve el servidor privado");
+const foundPrivate = await api("GET", `/servers/discover?search=${searchQ}`, { token: outsider.data.token });
+assert(!foundPrivate.data.some((s) => s.id === pub.data.id), "al pasarlo a privado desaparece de Descubrir");
+const joinPrivate = await api("POST", `/servers/${pub.data.id}/join`, { token: outsider.data.token, body: {} });
+assert(joinPrivate.status === 403, "unirse a un servidor privado sin invitación → 403");
+
 outWs.close();
 anaWs.close();
 ws.close();

@@ -11,7 +11,9 @@ export function presentServer(row, role = null) {
     id: row.id,
     name: row.name,
     owner_id: row.owner_id,
+    is_public: Boolean(row.is_public),
     ...(role ? { role } : {}),
+    ...(row.member_count !== undefined ? { member_count: row.member_count } : {}),
     created_at: row.created_at,
   };
 }

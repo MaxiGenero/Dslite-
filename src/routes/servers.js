@@ -18,9 +18,13 @@ function requireServerAdmin(request, serverId) {
 export function serverRoutes(app, hub) {
   app.post("/servers", { preHandler: authenticate }, async (request, reply) => {
     const name = requireString(request.body?.name, "name", { max: 100 });
+    if (request.body?.is_public !== undefined && typeof request.body.is_public !== "boolean") {
+      throw httpError(400, "is_public debe ser boolean");
+    }
+    const isPublic = request.body?.is_public === true;
 
     const serverId = tx(() => {
-      const info = db.prepare("INSERT INTO servers (name, owner_id) VALUES (?, ?)").run(name, request.user.id);
+      const info = db.prepare("INSERT INTO servers (name, owner_id, is_public) VALUES (?, ?, ?)").run(name, request.user.id, isPublic ? 1 : 0);
       const id = Number(info.lastInsertRowid);
       db.prepare("INSERT INTO server_members (server_id, user_id, role) VALUES (?, ?, 'owner')").run(id, request.user.id);
       db.prepare("INSERT INTO channels (server_id, name, type, topic, position) VALUES (?, 'general', 'text', '', 0)").run(id);
@@ -43,6 +47,23 @@ export function serverRoutes(app, hub) {
     return rows.map((r) => presentServer(r, r.role));
   });
 
+  // Descubrimiento: servidores públicos ajenos, con conteo de miembros.
+  // OJO: esta ruta va antes que /servers/:id o "discover" se toma como id.
+  app.get("/servers/discover", { preHandler: authenticate }, async (request) => {
+    const search = typeof request.query.search === "string" ? request.query.search.trim().slice(0, 100) : "";
+    const limit = Math.min(Math.max(parseInt(request.query.limit ?? "20", 10) || 20, 1), 50);
+    const like = `%${search.replace(/[\\%_]/g, "\\$&")}%`;
+    const rows = db.prepare(`
+      SELECT s.*, (SELECT COUNT(*) FROM server_members m WHERE m.server_id = s.id) AS member_count
+      FROM servers s
+      WHERE s.is_public = 1
+        AND s.name LIKE ? ESCAPE '\\'
+        AND NOT EXISTS (SELECT 1 FROM server_members m2 WHERE m2.server_id = s.id AND m2.user_id = ?)
+      ORDER BY member_count DESC, s.id DESC
+      LIMIT ?`).all(like, request.user.id, limit);
+    return rows.map((r) => presentServer(r));
+  });
+
   app.get("/servers/:id", { preHandler: authenticate }, async (request) => {
     const id = parseId(request.params.id, "server id");
     const role = requireServerMember(request, id);
@@ -53,8 +74,15 @@ export function serverRoutes(app, hub) {
     const id = parseId(request.params.id, "server id");
     requireServerAdmin(request, id);
     const name = optionalString(request.body?.name, "name", { max: 100 });
-    if (name === undefined) throw httpError(400, "Nada para actualizar");
-    db.prepare("UPDATE servers SET name = ? WHERE id = ?").run(name, id);
+    let isPublic;
+    if (request.body?.is_public !== undefined) {
+      if (typeof request.body.is_public !== "boolean") throw httpError(400, "is_public debe ser boolean");
+      isPublic = request.body.is_public;
+    }
+    if (name === undefined && isPublic === undefined) throw httpError(400, "Nada para actualizar");
+    const before = q.serverById.get(id);
+    db.prepare("UPDATE servers SET name = ?, is_public = ? WHERE id = ?")
+      .run(name ?? before.name, (isPublic ?? Boolean(before.is_public)) ? 1 : 0, id);
     const server = q.serverById.get(id);
     hub.broadcast(id, "SERVER_UPDATE", { ...presentServer(server), server_id: id });
     return presentServer(server, memberRole(id, request.user.id));
@@ -80,6 +108,20 @@ export function serverRoutes(app, hub) {
       )
       .all(id);
     return rows.map((r) => ({ ...presentUser(r), role: r.role, joined_at: r.joined_at }));
+  });
+
+  // Unirse a un servidor público sin invitación.
+  app.post("/servers/:id/join", { preHandler: authenticate }, async (request, reply) => {
+    const id = parseId(request.params.id, "server id");
+    const server = q.serverById.get(id);
+    if (!server) throw httpError(404, "Servidor no encontrado");
+    if (!server.is_public) throw httpError(403, "Este servidor es privado");
+    if (isMember(id, request.user.id)) throw httpError(409, "Ya sos miembro de este servidor");
+
+    db.prepare("INSERT INTO server_members (server_id, user_id, role) VALUES (?, ?, 'member')").run(id, request.user.id);
+    hub.refreshSubscriptions(request.user.id);
+    hub.broadcast(id, "SERVER_MEMBER_ADD", { server_id: id, user: presentUser(q.userById.get(request.user.id)) });
+    return reply.code(201).send(presentServer(server, "member"));
   });
 
   app.post("/servers/:id/members", { preHandler: authenticate }, async (request, reply) => {
