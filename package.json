@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
   "description": "API estilo Discord liviana: Fastify + SQLite (node:sqlite) + WebSocket. Un solo proceso, ~decenas de MB de RAM.",
   "scripts": {
     "prestart": "node scripts/ensure-web-dist.mjs",

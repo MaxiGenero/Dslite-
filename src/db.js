@@ -8,7 +8,9 @@ const path = process.env.DATABASE_PATH || "data/app.db";
 mkdirSync(dirname(path), { recursive: true });
 
 export const db = new DatabaseSync(path);
-db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+// WAL por defecto; DELETE para entornos con watcher de archivos (Glitch reinicia al ver cambios).
+const journalMode = process.env.DATABASE_JOURNAL === "delete" ? "DELETE" : "WAL";
+db.exec(`PRAGMA journal_mode = ${journalMode}; PRAGMA foreign_keys = ON;`);
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS users (
