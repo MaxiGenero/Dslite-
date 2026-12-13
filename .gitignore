@@ -1,0 +1,10 @@
+node_modules/
+data/*.db
+data/*.db-wal
+data/*.db-shm
+.env
+web/dist/
+desktop/src-tauri/target/
+# Claves de firma de actualizaciones: NUNCA en el repo.
+*.key
+*.key.pub

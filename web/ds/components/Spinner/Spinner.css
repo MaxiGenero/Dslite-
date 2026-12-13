@@ -1,0 +1,8 @@
+.ds-spinner-wrap { display: inline-flex; align-items: center; gap: var(--ds-space-2); color: var(--ds-color-text-secondary); font-size: var(--ds-font-size-sm); }
+.ds-spinner {
+  border-radius: 50%;
+  border: 2px solid var(--ds-color-border-strong);
+  border-top-color: var(--ds-color-brand-500);
+  animation: ds-spin 0.7s linear infinite;
+  flex: none;
+}

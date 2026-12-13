@@ -1,0 +1,12 @@
+.ds-avatar {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  border-radius: 50%;
+  background: var(--ds-color-brand-100); color: var(--ds-color-brand-700);
+  font-weight: var(--ds-font-weight-semibold);
+  overflow: hidden; user-select: none;
+}
+[data-theme="dark"] .ds-avatar { background: var(--ds-color-brand-900); color: var(--ds-color-brand-200); }
+.ds-avatar--sm { width: 1.75rem; height: 1.75rem; font-size: var(--ds-font-size-xs); }
+.ds-avatar--md { width: 2.5rem; height: 2.5rem; font-size: var(--ds-font-size-sm); }
+.ds-avatar--lg { width: 3.5rem; height: 3.5rem; font-size: var(--ds-font-size-lg); }
+.ds-avatar__img { width: 100%; height: 100%; object-fit: cover; }

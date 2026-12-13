@@ -1,0 +1,10 @@
+node_modules/
+web/node_modules/
+web/dist/
+data/
+.git/
+.env
+*.db
+*.db-wal
+*.db-shm
+npm-debug.log

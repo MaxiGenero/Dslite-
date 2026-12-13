@@ -1,0 +1,49 @@
+.ds-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ds-space-2);
+  font-family: var(--ds-font-sans);
+  font-size: var(--ds-font-size-control);
+  font-weight: var(--ds-font-weight-medium);
+  line-height: 1;
+  white-space: nowrap;
+  border: var(--ds-border-width) solid transparent;
+  border-radius: var(--ds-radius-md);
+  padding: 0 var(--ds-space-4);
+  transition: background var(--ds-transition-fast), border-color var(--ds-transition-fast), color var(--ds-transition-fast);
+  text-decoration: none;
+  user-select: none;
+}
+.ds-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--ds-color-focus-ring); }
+.ds-btn:disabled { opacity: 0.55; }
+
+.ds-btn--sm { height: var(--ds-control-height-sm); padding: 0 var(--ds-space-3); font-size: var(--ds-font-size-sm); }
+.ds-btn--md { height: var(--ds-control-height-md); }
+.ds-btn--lg { height: var(--ds-control-height-lg); padding: 0 var(--ds-space-6); font-size: var(--ds-font-size-md); }
+
+.ds-btn--primary { background: var(--ds-color-brand-500); color: var(--ds-color-text-inverse); }
+.ds-btn--primary:hover:not(:disabled) { background: var(--ds-color-brand-600); }
+.ds-btn--primary:active:not(:disabled) { background: var(--ds-color-brand-700); }
+
+.ds-btn--secondary { background: var(--ds-color-neutral-800); color: var(--ds-color-text-inverse); }
+[data-theme="dark"] .ds-btn--secondary { background: var(--ds-color-neutral-200); color: var(--ds-color-neutral-900); }
+.ds-btn--secondary:hover:not(:disabled) { background: var(--ds-color-neutral-700); }
+[data-theme="dark"] .ds-btn--secondary:hover:not(:disabled) { background: var(--ds-color-neutral-300); }
+
+.ds-btn--outline { background: var(--ds-color-surface); color: var(--ds-color-text-primary); border-color: var(--ds-color-border-strong); }
+.ds-btn--outline:hover:not(:disabled) { background: var(--ds-color-surface-hover); }
+
+.ds-btn--ghost { background: transparent; color: var(--ds-color-text-brand); }
+.ds-btn--ghost:hover:not(:disabled) { background: var(--ds-color-info-bg); }
+
+.ds-btn--danger { background: var(--ds-color-danger); color: #fff; }
+.ds-btn--danger:hover:not(:disabled) { filter: brightness(0.92); }
+
+.ds-btn__icon { display: inline-flex; align-items: center; }
+.ds-btn__spinner {
+  width: 1em; height: 1em; border-radius: 50%;
+  border: 2px solid currentColor; border-top-color: transparent;
+  animation: ds-spin 0.7s linear infinite;
+}
+@keyframes ds-spin { to { transform: rotate(360deg); } }

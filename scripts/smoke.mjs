@@ -1,0 +1,157 @@
+// Prueba end-to-end contra un servidor corriendo (npm start en otra terminal).
+// Uso:  BASE=http://127.0.0.1:3000 npm run smoke
+import WebSocket from "ws";
+
+const BASE = process.env.BASE || "http://127.0.0.1:3000";
+const suffix = Date.now().toString(36);
+
+function assert(cond, msg) {
+  if (!cond) throw new Error("FALLÓ: " + msg);
+  console.log("  ✓", msg);
+}
+
+async function api(method, path, { token, body } = {}) {
+  const res = await fetch(BASE + path, {
+    method,
+    headers: {
+      ...(body ? { "content-type": "application/json" } : {}),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  return { status: res.status, data: text ? JSON.parse(text) : null };
+}
+
+console.log("1) Health");
+let r = await api("GET", "/health");
+assert(r.status === 200 && r.data.status === "ok", "/health responde ok");
+
+console.log("2) Registro de dos usuarios");
+const a = await api("POST", "/auth/register", { body: { username: `ana_${suffix}`, password: "password123" } });
+assert(a.status === 201 && a.data.token, "ana registrada con token");
+const b = await api("POST", "/auth/register", { body: { username: `beto_${suffix}`, password: "password123" } });
+assert(b.status === 201 && b.data.token, "beto registrado con token");
+
+const dup = await api("POST", "/auth/register", { body: { username: `ana_${suffix}`, password: "password123" } });
+assert(dup.status === 409, "username duplicado → 409");
+
+const badLogin = await api("POST", "/auth/login", { body: { username: `ana_${suffix}`, password: "wrongwrong" } });
+assert(badLogin.status === 401, "login con password incorrecta → 401");
+
+console.log("3) Servidor + canal general automático");
+const server = await api("POST", "/servers", { token: a.data.token, body: { name: "Mi Comunidad" } });
+assert(server.status === 201 && server.data.role === "owner", "ana crea servidor (owner)");
+const channels = await api("GET", `/servers/${server.data.id}/channels`, { token: a.data.token });
+assert(channels.data.length === 1 && channels.data[0].name === "general", "canal #general creado automáticamente");
+const channelId = channels.data[0].id;
+
+const forbidden = await api("GET", `/servers/${server.data.id}/channels`, { token: b.data.token });
+assert(forbidden.status === 403, "beto sin membresía → 403");
+
+console.log("4) Invitar miembro + WebSocket");
+const invite = await api("POST", `/servers/${server.data.id}/members`, {
+  token: a.data.token,
+  body: { username: `beto_${suffix}` },
+});
+assert(invite.status === 201, "ana invita a beto");
+
+const wsEvents = [];
+const ws = new WebSocket(`ws://127.0.0.1:3000/ws?token=${b.data.token}`);
+await new Promise((resolve, reject) => { ws.on("open", resolve); ws.on("error", reject); });
+ws.on("message", (raw) => wsEvents.push(JSON.parse(raw.toString())));
+await new Promise((r) => setTimeout(r, 200));
+assert(wsEvents[0]?.type === "READY", "WS conecta y recibe READY");
+
+console.log("5) Mensaje en tiempo real (ana → beto vía WS)");
+const msg = await api("POST", `/channels/${channelId}/messages`, {
+  token: a.data.token,
+  body: { content: "¡Hola, Beto!" },
+});
+assert(msg.status === 201 && msg.data.content === "¡Hola, Beto!", "mensaje creado por REST");
+await new Promise((r) => setTimeout(r, 300));
+assert(wsEvents.some((e) => e.type === "MESSAGE_CREATE" && e.data.content === "¡Hola, Beto!"), "beto recibió MESSAGE_CREATE por WS");
+
+console.log("6) Historial, edición y borrado");
+const history = await api("GET", `/channels/${channelId}/messages`, { token: b.data.token });
+assert(history.data.length === 1, "historial accesible para miembro");
+const edited = await api("PATCH", `/messages/${msg.data.id}`, { token: a.data.token, body: { content: "¡Hola, Beto! (editado)" } });
+assert(edited.status === 200 && edited.data.edited_at, "autor edita su mensaje");
+const del = await api("DELETE", `/messages/${msg.data.id}`, { token: a.data.token });
+assert(del.status === 204, "autor borra su mensaje");
+
+console.log("7) Voz: presencia + señalización WebRTC (sin audio real)");
+// ana también conecta por WS (beto ya tiene su socket abierto desde el paso 4).
+const anaEvents = [];
+const anaWs = new WebSocket(`ws://127.0.0.1:3000/ws?token=${a.data.token}`);
+await new Promise((resolve, reject) => { anaWs.on("open", resolve); anaWs.on("error", reject); });
+anaWs.on("message", (raw) => anaEvents.push(JSON.parse(raw.toString())));
+await new Promise((r) => setTimeout(r, 200));
+const anaClientId = anaEvents[0]?.data?.client_id;
+assert(anaEvents[0]?.type === "READY" && anaClientId, "ana conecta por WS y recibe su client_id");
+const betoClientId = wsEvents[0]?.data?.client_id;
+assert(betoClientId, "beto tiene su client_id del READY");
+
+const voiceCh = await api("POST", `/servers/${server.data.id}/channels`, {
+  token: a.data.token,
+  body: { name: "Lounge", type: "voice" },
+});
+assert(voiceCh.status === 201 && voiceCh.data.type === "voice", "ana crea canal de voz");
+const voiceMsg = await api("POST", `/channels/${voiceCh.data.id}/messages`, {
+  token: a.data.token,
+  body: { content: "esto no va" },
+});
+assert(voiceMsg.status === 400, "los canales de voz no aceptan mensajes de texto");
+
+const join = (sock, userIdRef) => sock.send(JSON.stringify({
+  type: "VOICE_JOIN",
+  data: { server_id: server.data.id, channel_id: voiceCh.data.id },
+}));
+join(anaWs);
+await new Promise((r) => setTimeout(r, 250));
+assert(
+  anaEvents.some((e) => e.type === "VOICE_STATE" && e.data.joined && e.data.client_id === anaClientId),
+  "ana entra al canal de voz y se anuncia (VOICE_STATE)",
+);
+
+join(ws);
+await new Promise((r) => setTimeout(r, 300));
+assert(
+  wsEvents.some((e) => e.type === "VOICE_PEERS" && e.data.peers.some((p) => p.client_id === anaClientId)),
+  "beto recibe VOICE_PEERS con ana adentro",
+);
+assert(
+  anaEvents.some((e) => e.type === "VOICE_STATE" && e.data.joined && e.data.client_id === betoClientId),
+  "ana ve que beto entró al canal de voz",
+);
+
+anaWs.send(JSON.stringify({
+  type: "SIGNAL",
+  data: { to_client_id: betoClientId, kind: "ice", payload: { candidate: "fake-candidate" } },
+}));
+await new Promise((r) => setTimeout(r, 300));
+assert(
+  wsEvents.some((e) => e.type === "SIGNAL" && e.data.from_client_id === anaClientId && e.data.kind === "ice"),
+  "la señalización de ana llega a beto (mismo canal de voz)",
+);
+
+anaWs.send(JSON.stringify({
+  type: "SIGNAL",
+  data: { to_client_id: 999999, kind: "ice", payload: { candidate: "a-la-nada" } },
+}));
+await new Promise((r) => setTimeout(r, 200));
+assert(
+  !anaEvents.some((e) => e.type === "SIGNAL") && !wsEvents.some((e) => e.data?.payload?.candidate === "a-la-nada"),
+  "señalizar a un client_id inexistente no rompe nada ni se entrega mal",
+);
+
+ws.send(JSON.stringify({ type: "VOICE_LEAVE", data: {} }));
+await new Promise((r) => setTimeout(r, 300));
+assert(
+  anaEvents.some((e) => e.type === "VOICE_STATE" && !e.data.joined && e.data.client_id === betoClientId),
+  "ana ve que beto salió del canal de voz",
+);
+
+anaWs.close();
+ws.close();
+console.log("\nSMOKE OK — la API funciona de punta a punta.");

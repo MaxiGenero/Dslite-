@@ -1,0 +1,98 @@
+// SQLite integrado de Node (node:sqlite): cero dependencias nativas,
+// un solo archivo en disco. Suficiente (y más rápido) para esta escala.
+import { DatabaseSync } from "node:sqlite";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+
+const path = process.env.DATABASE_PATH || "data/app.db";
+mkdirSync(dirname(path), { recursive: true });
+
+export const db = new DatabaseSync(path);
+db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS users (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  username      TEXT    NOT NULL UNIQUE,
+  display_name  TEXT    NOT NULL DEFAULT '',
+  password_hash TEXT    NOT NULL,
+  salt          TEXT    NOT NULL,
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS servers (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  name       TEXT NOT NULL,
+  owner_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS server_members (
+  server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+  user_id   INTEGER NOT NULL REFERENCES users(id)   ON DELETE CASCADE,
+  role      TEXT    NOT NULL DEFAULT 'member' CHECK (role IN ('owner','admin','member')),
+  joined_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (server_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS channels (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  server_id  INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+  name       TEXT    NOT NULL,
+  type       TEXT    NOT NULL DEFAULT 'text' CHECK (type IN ('text','voice')),
+  topic      TEXT    NOT NULL DEFAULT '',
+  position   INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  author_id  INTEGER NOT NULL REFERENCES users(id)   ON DELETE CASCADE,
+  content    TEXT    NOT NULL,
+  created_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  edited_at  TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_channel_id ON messages(channel_id, id);
+CREATE INDEX IF NOT EXISTS idx_channels_server     ON channels(server_id);
+CREATE INDEX IF NOT EXISTS idx_members_user        ON server_members(user_id);
+`);
+
+export const q = {
+  userById: db.prepare("SELECT id, username, display_name, created_at FROM users WHERE id = ?"),
+  userByUsername: db.prepare("SELECT * FROM users WHERE username = ?"),
+  serverById: db.prepare("SELECT * FROM servers WHERE id = ?"),
+  member: db.prepare("SELECT role FROM server_members WHERE server_id = ? AND user_id = ?"),
+  channelById: db.prepare("SELECT * FROM channels WHERE id = ?"),
+  messageById: db.prepare("SELECT * FROM messages WHERE id = ?"),
+};
+
+export function isMember(serverId, userId) {
+  return Boolean(q.member.get(serverId, userId));
+}
+
+export function memberRole(serverId, userId) {
+  return q.member.get(serverId, userId)?.role ?? null;
+}
+
+export function serverIdsOf(userId) {
+  return db
+    .prepare("SELECT server_id FROM server_members WHERE user_id = ?")
+    .all(userId)
+    .map((r) => r.server_id);
+}
+
+// Transacción manual: node:sqlite es sincrónico, así que basta un
+// BEGIN/COMMIT/ROLLBACK alrededor de las operaciones compuestas.
+export function tx(fn) {
+  db.exec("BEGIN");
+  try {
+    const result = fn();
+    db.exec("COMMIT");
+    return result;
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+}

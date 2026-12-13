@@ -1,0 +1,18 @@
+.ds-radio { display: inline-flex; align-items: flex-start; gap: var(--ds-space-2); cursor: pointer; }
+.ds-radio__input {
+  appearance: none; width: 1.125rem; height: 1.125rem; flex: none; margin-top: 2px;
+  border: var(--ds-border-width) solid var(--ds-color-border-strong);
+  border-radius: 50%;
+  background: var(--ds-color-surface);
+  display: grid; place-content: center;
+  transition: border-color var(--ds-transition-fast);
+}
+.ds-radio__input::before {
+  content: ""; width: 0.5625rem; height: 0.5625rem; border-radius: 50%;
+  transform: scale(0); background: var(--ds-color-brand-500);
+  transition: transform var(--ds-transition-fast);
+}
+.ds-radio__input:checked { border-color: var(--ds-color-brand-500); }
+.ds-radio__input:checked::before { transform: scale(1); }
+.ds-radio__input:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--ds-color-focus-ring); }
+.ds-radio__input:disabled { opacity: 0.5; }

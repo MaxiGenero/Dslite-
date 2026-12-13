@@ -1,0 +1,161 @@
+// WebSocket estilo gateway de Discord: al conectar, el socket queda
+// suscripto a los servidores del usuario; cada evento de un servidor
+// se difunde solo a sus miembros conectados. En memoria, sin Redis.
+//
+// Voz (WebRTC peer-to-peer): el hub no transporta audio, solo señalización.
+// El cliente entra a un canal de voz con VOICE_JOIN, el hub le devuelve
+// VOICE_PEERS (los sockets ya conectados ahí) y anuncia VOICE_STATE al
+// servidor. Las ofertas/respuestas WebRTC viajan como SIGNAL dirigido a un
+// client_id puntual, y el hub solo lo reenvía si emisor y destino están en
+// el mismo canal de voz. Cada pestaña/dispositivo es un client_id distinto.
+import { WebSocketServer, WebSocket } from "ws";
+import { verifyToken } from "./auth.js";
+import { memberRole, q, serverIdsOf } from "./db.js";
+
+export class RealtimeHub {
+  constructor() {
+    // { ws, userId, clientId, serverIds:Set<number>, voice:null|{serverId, channelId} }
+    this.clients = new Set();
+    this.nextClientId = 1;
+  }
+
+  attach(httpServer) {
+    const wss = new WebSocketServer({ noServer: true });
+
+    httpServer.on("upgrade", (req, socket, head) => {
+      const url = new URL(req.url, "http://localhost");
+      if (url.pathname !== "/ws") return socket.destroy();
+
+      const payload = verifyToken(url.searchParams.get("token") || "");
+      if (!payload) {
+        socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+        return socket.destroy();
+      }
+
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        const client = {
+          ws,
+          userId: payload.sub,
+          clientId: this.nextClientId++,
+          serverIds: new Set(serverIdsOf(payload.sub)),
+          voice: null,
+        };
+        this.clients.add(client);
+
+        const cleanup = () => {
+          this.leaveVoice(client);
+          this.clients.delete(client);
+        };
+
+        ws.send(JSON.stringify({ type: "READY", data: { user_id: payload.sub, client_id: client.clientId } }));
+        ws.on("message", (raw) => this.handleClientMessage(client, raw));
+        ws.on("close", cleanup);
+        ws.on("error", cleanup);
+        ws.on("pong", () => { ws.isAlive = true; });
+      });
+    });
+
+    // Heartbeat: detecta conexiones muertas (como el heartbeat de Discord).
+    // Al terminate() se dispara "close", que limpia la voz si estaba conectado.
+    const timer = setInterval(() => {
+      for (const client of this.clients) {
+        if (client.ws.isAlive === false) {
+          client.ws.terminate();
+          continue;
+        }
+        client.ws.isAlive = false;
+        client.ws.ping();
+      }
+    }, 30_000);
+    timer.unref();
+
+    return wss;
+  }
+
+  // Cuando un usuario entra/sale de un servidor, actualizamos sus sockets vivos.
+  refreshSubscriptions(userId) {
+    const ids = new Set(serverIdsOf(userId));
+    for (const client of this.clients) {
+      if (client.userId === userId) client.serverIds = ids;
+    }
+  }
+
+  broadcast(serverId, type, data) {
+    const message = JSON.stringify({ type, data });
+    for (const client of this.clients) {
+      if (client.serverIds.has(serverId) && client.ws.readyState === WebSocket.OPEN) {
+        client.ws.send(message);
+      }
+    }
+  }
+
+  send(client, type, data) {
+    if (client.ws.readyState === WebSocket.OPEN) client.ws.send(JSON.stringify({ type, data }));
+  }
+
+  clientById(clientId) {
+    for (const client of this.clients) if (client.clientId === clientId) return client;
+    return null;
+  }
+
+  handleClientMessage(client, raw) {
+    let msg;
+    try { msg = JSON.parse(String(raw)); } catch { return; }
+    if (msg?.type === "VOICE_JOIN") this.joinVoice(client, msg.data ?? {});
+    else if (msg?.type === "VOICE_LEAVE") this.leaveVoice(client);
+    else if (msg?.type === "SIGNAL") this.forwardSignal(client, msg.data ?? {});
+    // Tipos desconocidos se ignoran (el gateway es solo de lectura salvo voz).
+  }
+
+  joinVoice(client, data) {
+    const serverId = Number(data.server_id);
+    const channelId = Number(data.channel_id);
+    const fail = (message) => this.send(client, "VOICE_ERROR", { message });
+
+    const channel = Number.isInteger(channelId) ? q.channelById.get(channelId) : null;
+    if (!channel || channel.type !== "voice" || channel.server_id !== serverId) {
+      return fail("Canal de voz no encontrado");
+    }
+    if (!memberRole(serverId, client.userId)) return fail("No sos miembro de este servidor");
+
+    if (client.voice && (client.voice.serverId !== serverId || client.voice.channelId !== channelId)) {
+      this.leaveVoice(client);
+    }
+    client.voice = { serverId, channelId };
+
+    const peers = [...this.clients]
+      .filter((c) => c !== client && c.voice?.serverId === serverId && c.voice.channelId === channelId)
+      .map((c) => ({ user_id: c.userId, client_id: c.clientId }));
+    this.send(client, "VOICE_PEERS", { server_id: serverId, channel_id: channelId, peers });
+    this.broadcast(serverId, "VOICE_STATE", {
+      user_id: client.userId, client_id: client.clientId,
+      server_id: serverId, channel_id: channelId, joined: true,
+    });
+  }
+
+  leaveVoice(client) {
+    if (!client.voice) return;
+    const { serverId, channelId } = client.voice;
+    client.voice = null;
+    this.broadcast(serverId, "VOICE_STATE", {
+      user_id: client.userId, client_id: client.clientId,
+      server_id: serverId, channel_id: channelId, joined: false,
+    });
+  }
+
+  forwardSignal(client, data) {
+    if (!client.voice) return;
+    if (!["offer", "answer", "ice"].includes(data.kind) || data.payload === undefined) return;
+    const target = this.clientById(Number(data.to_client_id));
+    if (!target || target === client || !target.voice) return;
+    if (target.voice.serverId !== client.voice.serverId || target.voice.channelId !== client.voice.channelId) return;
+    this.send(target, "SIGNAL", {
+      from_user_id: client.userId,
+      from_client_id: client.clientId,
+      server_id: client.voice.serverId,
+      channel_id: client.voice.channelId,
+      kind: data.kind,
+      payload: data.payload,
+    });
+  }
+}

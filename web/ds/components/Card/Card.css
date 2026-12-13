@@ -1,0 +1,18 @@
+.ds-card {
+  background: var(--ds-color-surface);
+  border: var(--ds-border-width) solid var(--ds-color-border);
+  border-radius: var(--ds-radius-lg);
+  box-shadow: var(--ds-shadow-sm);
+  overflow: hidden;
+}
+.ds-card__header { padding: var(--ds-space-4) var(--ds-space-5) 0; }
+.ds-card__title { font-size: var(--ds-font-size-md); font-weight: var(--ds-font-weight-semibold); color: var(--ds-color-text-primary); }
+.ds-card__subtitle { font-size: var(--ds-font-size-sm); color: var(--ds-color-text-secondary); margin-top: var(--ds-space-1); }
+.ds-card__body { padding: var(--ds-space-4) var(--ds-space-5); }
+.ds-card__footer {
+  padding: var(--ds-space-3) var(--ds-space-5);
+  border-top: var(--ds-border-width) solid var(--ds-color-divider);
+  background: var(--ds-color-bg-subtle);
+  font-size: var(--ds-font-size-sm);
+  color: var(--ds-color-text-secondary);
+}

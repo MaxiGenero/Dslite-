@@ -1,0 +1,15 @@
+.ds-progress__labels {
+  display: flex; justify-content: space-between;
+  font-size: var(--ds-font-size-sm); color: var(--ds-color-text-secondary);
+  margin-bottom: var(--ds-space-1);
+}
+.ds-progress {
+  height: 0.5rem; border-radius: var(--ds-radius-full);
+  background: var(--ds-color-neutral-200); overflow: hidden;
+}
+[data-theme="dark"] .ds-progress { background: var(--ds-color-neutral-800); }
+.ds-progress__bar { height: 100%; border-radius: inherit; transition: width var(--ds-transition-normal); }
+.ds-progress__bar--brand { background: var(--ds-color-brand-500); }
+.ds-progress__bar--success { background: var(--ds-color-success); }
+.ds-progress__bar--warning { background: var(--ds-color-warning); }
+.ds-progress__bar--danger { background: var(--ds-color-danger); }

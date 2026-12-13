@@ -1,0 +1,179 @@
+// Cliente de la API de Discord-Lite (ver ../README.md para el detalle de rutas).
+// En desarrollo todo va al mismo origen: Vite proxea a 127.0.0.1:3000 (vite.config.ts).
+
+export interface User {
+  id: number;
+  username: string;
+  display_name: string;
+  created_at?: string;
+}
+
+export type MemberRole = "owner" | "admin" | "member";
+
+export interface Server {
+  id: number;
+  name: string;
+  owner_id: number;
+  role?: MemberRole;
+  created_at?: string;
+}
+
+export interface Channel {
+  id: number;
+  server_id: number;
+  name: string;
+  type: "text" | "voice";
+  topic: string;
+  position: number;
+  created_at?: string;
+}
+
+export interface Message {
+  id: number;
+  channel_id: number;
+  author_id: number;
+  author: User | null;
+  content: string;
+  created_at: string;
+  edited_at: string | null;
+}
+
+export interface Member extends User {
+  role: MemberRole;
+  joined_at?: string;
+}
+
+export interface AuthResponse {
+  user: User;
+  token: string;
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const TOKEN_KEY = "discord-lite.token";
+const USER_KEY = "discord-lite.user";
+const SERVER_KEY = "discord-lite.serverUrl";
+
+// URL del servidor API. Orden: lo guardado en el login > VITE_API_URL (build) > mismo origen ("").
+// En la web (dev 5173 y producción :3000) queda vacío y todo sigue relativo, como siempre;
+// en la app de escritorio (Tauri) se compila con VITE_API_URL=https://<tu-servidor>
+// o el usuario lo puede cambiar en la pantalla de acceso.
+function normalizeServerUrl(raw: string): string {
+  let s = raw.trim().replace(/\/*$/, "");
+  if (!s) return "";
+  if (!/^(https?|wss?):\/\//i.test(s)) s = `https://${s}`;
+  return s;
+}
+
+export function getServerUrl(): string {
+  const stored = localStorage.getItem(SERVER_KEY);
+  if (stored !== null) return normalizeServerUrl(stored);
+  return normalizeServerUrl(import.meta.env.VITE_API_URL ?? "");
+}
+
+export function setServerUrl(url: string): void {
+  localStorage.setItem(SERVER_KEY, normalizeServerUrl(url));
+}
+
+function apiBase(): string {
+  return getServerUrl();
+}
+
+export function getToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function getSavedUser(): User | null {
+  try {
+    const raw = localStorage.getItem(USER_KEY);
+    return raw ? (JSON.parse(raw) as User) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveSession(token: string, user: User): void {
+  localStorage.setItem(TOKEN_KEY, token);
+  localStorage.setItem(USER_KEY, JSON.stringify(user));
+}
+
+export function clearSession(): void {
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(USER_KEY);
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getToken();
+  let res: Response;
+  try {
+    res = await fetch(`${apiBase()}${path}`, {
+      ...init,
+      headers: {
+        "content-type": "application/json",
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...init?.headers,
+      },
+    });
+  } catch {
+    throw new ApiError(0, "No se pudo conectar con la API. ¿Está corriendo en el puerto 3000?");
+  }
+  if (res.status === 204) return undefined as T;
+  const data = (await res.json().catch(() => ({}))) as { error?: string };
+  if (!res.ok) throw new ApiError(res.status, data.error ?? `Error ${res.status}`);
+  return data as T;
+}
+
+const json = (body: unknown): RequestInit => ({ method: "POST", body: JSON.stringify(body) });
+
+export const api = {
+  register: (username: string, password: string, displayName?: string) =>
+    request<AuthResponse>("/auth/register", json({ username, password, display_name: displayName || undefined })),
+  login: (username: string, password: string) =>
+    request<AuthResponse>("/auth/login", json({ username, password })),
+  me: () => request<User>("/users/me"),
+
+  listServers: () => request<Server[]>("/servers"),
+  createServer: (name: string) => request<Server>("/servers", json({ name })),
+
+  listChannels: (serverId: number) => request<Channel[]>(`/servers/${serverId}/channels`),
+  createChannel: (serverId: number, name: string, type: "text" | "voice", topic: string) =>
+    request<Channel>(`/servers/${serverId}/channels`, json({ name, type, topic })),
+  deleteChannel: (channelId: number) =>
+    request<void>(`/channels/${channelId}`, { method: "DELETE" }),
+
+  listMembers: (serverId: number) => request<Member[]>(`/servers/${serverId}/members`),
+  inviteMember: (serverId: number, username: string) =>
+    request<{ server_id: number; user: User; role: MemberRole }>(
+      `/servers/${serverId}/members`,
+      json({ username }),
+    ),
+  removeMember: (serverId: number, userId: number) =>
+    request<void>(`/servers/${serverId}/members/${userId}`, { method: "DELETE" }),
+
+  listMessages: (channelId: number, before?: number) =>
+    request<Message[]>(`/channels/${channelId}/messages?limit=50${before ? `&before=${before}` : ""}`),
+  sendMessage: (channelId: number, content: string) =>
+    request<Message>(`/channels/${channelId}/messages`, json({ content })),
+  editMessage: (messageId: number, content: string) =>
+    request<Message>(`/messages/${messageId}`, { method: "PATCH", body: JSON.stringify({ content }) }),
+  deleteMessage: (messageId: number) =>
+    request<void>(`/messages/${messageId}`, { method: "DELETE" }),
+};
+
+/** URL del gateway WebSocket: mismo origen que la API configurada. */
+export function websocketUrl(token: string): string {
+  const base = getServerUrl();
+  if (base) {
+    const url = new URL(base);
+    const protocol = url.protocol === "http:" || url.protocol === "ws:" ? "ws:" : "wss:";
+    return `${protocol}//${url.host}/ws?token=${encodeURIComponent(token)}`;
+  }
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${window.location.host}/ws?token=${encodeURIComponent(token)}`;
+}

@@ -1,0 +1,16 @@
+.ds-badge {
+  display: inline-flex; align-items: center; gap: var(--ds-space-1);
+  padding: 1px var(--ds-space-2);
+  font-size: var(--ds-font-size-xs);
+  font-weight: var(--ds-font-weight-medium);
+  line-height: var(--ds-line-height-normal);
+  border: var(--ds-border-width) solid transparent;
+  border-radius: var(--ds-radius-full);
+  white-space: nowrap;
+}
+.ds-badge--neutral { background: var(--ds-color-neutral-100); color: var(--ds-color-neutral-700); border-color: var(--ds-color-neutral-200); }
+[data-theme="dark"] .ds-badge--neutral { background: var(--ds-color-neutral-800); color: var(--ds-color-neutral-200); border-color: var(--ds-color-neutral-700); }
+.ds-badge--brand, .ds-badge--info { background: var(--ds-color-info-bg); color: var(--ds-color-info); border-color: var(--ds-color-info-border); }
+.ds-badge--success { background: var(--ds-color-success-bg); color: var(--ds-color-success); border-color: var(--ds-color-success-border); }
+.ds-badge--warning { background: var(--ds-color-warning-bg); color: var(--ds-color-warning); border-color: var(--ds-color-warning-border); }
+.ds-badge--danger { background: var(--ds-color-danger-bg); color: var(--ds-color-danger); border-color: var(--ds-color-danger-border); }

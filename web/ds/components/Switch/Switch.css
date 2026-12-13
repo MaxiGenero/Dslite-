@@ -1,0 +1,17 @@
+.ds-switch { display: inline-flex; align-items: center; gap: var(--ds-space-2); cursor: pointer; }
+.ds-switch__input { position: absolute; opacity: 0; width: 0; height: 0; }
+.ds-switch__track {
+  width: 2.25rem; height: 1.25rem; border-radius: var(--ds-radius-full); flex: none;
+  background: var(--ds-color-neutral-300);
+  display: inline-flex; align-items: center; padding: 2px;
+  transition: background var(--ds-transition-fast);
+}
+.ds-switch__thumb {
+  width: 1rem; height: 1rem; border-radius: 50%; background: #fff;
+  box-shadow: var(--ds-shadow-sm);
+  transition: transform var(--ds-transition-fast);
+}
+.ds-switch__input:checked + .ds-switch__track { background: var(--ds-color-brand-500); }
+.ds-switch__input:checked + .ds-switch__track .ds-switch__thumb { transform: translateX(1rem); }
+.ds-switch__input:focus-visible + .ds-switch__track { box-shadow: 0 0 0 3px var(--ds-color-focus-ring); }
+.ds-switch__input:disabled + .ds-switch__track { opacity: 0.5; }

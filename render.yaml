@@ -1,0 +1,17 @@
+# Blueprint de Render: un Web Service Docker (API + front en un proceso).
+# Uso: Dashboard de Render -> New -> Blueprint -> conectar este repo.
+services:
+  - type: web
+    name: discord-lite
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: JWT_SECRET
+        generateValue: true
+# Notas del plan free: la instancia duerme tras inactividad y el disco es
+# efímero (los datos se pierden en cada redeploy). Para datos persistentes
+# hace falta un disco pago o una base externa (fuera del alcance del MVP).

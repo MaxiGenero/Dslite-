@@ -1,0 +1,58 @@
+# Release de la app de escritorio (Windows).
+# Al pushear un tag v* (ej. v0.1.0) compila el instalador NSIS/MSI, lo firma
+# con la clave de updates y publica todo en GitHub Releases (latest.json es
+# el feed que consultan las apps instaladas). Ver DESKTOP.md.
+name: Release desktop (Windows)
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # tauri-action crea el Release y sube los artefactos
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            desktop/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ./desktop/src-tauri
+
+      # El front se compila dentro de `tauri build` (beforeBuildCommand),
+      # pero necesita sus dependencias instaladas antes.
+      - name: Instalar dependencias web + desktop
+        run: |
+          npm ci --prefix web
+          npm ci --prefix desktop
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Clave privada de firma de updates (ver DESKTOP.md, paso 2).
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # URL del servidor público al que se conecta la app (repo variable).
+          VITE_API_URL: ${{ vars.DISCORD_LITE_SERVER_URL }}
+        with:
+          projectPath: ./desktop
+          tagName: ${{ github.ref_name }}
+          releaseName: "Discord-Lite ${{ github.ref_name }}"
+          releaseBody: "Instalador de Windows y artefactos de actualización automática."
+          releaseDraft: false
+          prerelease: false
+          args: --target x86_64-pc-windows-msvc
