@@ -138,6 +138,9 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   const [dmDeafened, setDmDeafened] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteTargetId, setInviteTargetId] = useState<number | null>(null);
+  const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
+  const [remoteVideos, setRemoteVideos] = useState<Record<string, MediaStream>>({});
+  const [watchingKey, setWatchingKey] = useState<string | null>(null);
 
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -181,6 +184,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   const dmPcRef = useRef<RTCPeerConnection | null>(null);
   const pendingDmOfferRef = useRef<unknown>(null);
   const pendingDmIceRef = useRef<unknown[]>([]);
+  const screenStreamRef = useRef<MediaStream | null>(null);
 
   useEffect(() => { selectedServerIdRef.current = selectedServerId; }, [selectedServerId]);
   useEffect(() => { selectedChannelIdRef.current = selectedChannelId; }, [selectedChannelId]);
@@ -194,6 +198,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   const othersInVoice = currentChannel?.type === "voice"
     ? new Set(voiceUsers.filter((v) => v.channel_id === currentChannel.id && v.client_id !== myClientIdRef.current).map((v) => v.user_id)).size
     : 0;
+  const watchingStream = watchingKey === "me" ? screenStream : watchingKey ? (remoteVideos[watchingKey] ?? null) : null;
 
   const handleError = useCallback((err: unknown) => {
     if (err instanceof ApiError && err.status === 401) {
@@ -262,6 +267,13 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
       delete next[key];
       return next;
     });
+    setRemoteVideos((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    setWatchingKey((prev) => (prev === key ? null : prev));
   }
 
   function createPeerConnection(userId: number, clientId: number, initiator: boolean): RTCPeerConnection {
@@ -274,16 +286,20 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
 
     const stream = localStreamRef.current;
     if (stream) stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+    attachScreenTracks(pc);
 
     pc.onicecandidate = (e) => {
       if (e.candidate) sendSignal(clientId, "ice", e.candidate.toJSON());
     };
     pc.ontrack = (e) => {
       const remote = e.streams[0];
-      if (remote) {
-        ensureAnalyser(key, remote);
-        setRemoteStreams((prev) => ({ ...prev, [key]: remote }));
+      if (!remote) return;
+      if (e.track.kind === "video") {
+        setRemoteVideos((prev) => ({ ...prev, [key]: remote }));
+        return;
       }
+      ensureAnalyser(key, remote);
+      setRemoteStreams((prev) => ({ ...prev, [key]: remote }));
     };
 
     if (initiator) {
@@ -321,6 +337,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   }
 
   function leaveVoice() {
+    stopScreenShare();
     peersRef.current.forEach((pc) => pc.close());
     peersRef.current.clear();
     setRemoteStreams({});
@@ -353,6 +370,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
         localStreamRef.current = await navigator.mediaDevices.getUserMedia({ audio: true });
       }
       // Si venía de otro canal, las conexiones viejas ya no sirven.
+      stopScreenShare();
       peersRef.current.forEach((pc) => pc.close());
       peersRef.current.clear();
       setRemoteStreams({});
@@ -603,6 +621,48 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
       text: `Invitamos a ${nameOf(inviteTargetId)} a 🔊 ${currentChannel.name} (si está conectado, la ve al instante).`,
       durationMs: 6000,
     });
+  }
+
+  // ── Compartir pantalla en el canal de voz ────────────────────────────────────
+  function attachScreenTracks(pc: RTCPeerConnection) {
+    const st = screenStreamRef.current;
+    if (st) st.getTracks().forEach((track) => pc.addTrack(track, st));
+  }
+
+  function stopScreenShare() {
+    const st = screenStreamRef.current;
+    if (!st) return;
+    peersRef.current.forEach((pc) => {
+      pc.getSenders()
+        .filter((s) => s.track && st.getTracks().includes(s.track))
+        .forEach((s) => pc.removeTrack(s));
+    });
+    st.getTracks().forEach((track) => {
+      track.onended = null;
+      track.stop();
+    });
+    screenStreamRef.current = null;
+    setScreenStream(null);
+    setWatchingKey((prev) => (prev === "me" ? null : prev));
+  }
+
+  async function toggleScreenShare() {
+    if (screenStreamRef.current) {
+      stopScreenShare();
+      return;
+    }
+    if (!joinedVoiceRef.current) return;
+    try {
+      const display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      screenStreamRef.current = display;
+      setScreenStream(display);
+      display.getVideoTracks().forEach((track) => {
+        track.onended = () => stopScreenShare();
+      });
+      peersRef.current.forEach((pc) => attachScreenTracks(pc));
+    } catch {
+      pushToast({ title: "Compartir pantalla", text: "No se pudo compartir la pantalla (permiso denegado o no soportado por este navegador)." });
+    }
   }
 
   // Nivel de audio en vivo: marca quién está hablando (propio y remotos).
@@ -1461,6 +1521,36 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
               })}
             </ul>
 
+            {(screenStream || Object.keys(remoteVideos).length > 0) && (
+              <div className="voice-videos" aria-label="Pantallas compartidas">
+                {screenStream && (
+                  <button
+                    type="button" className="voice-video-tile" title="Ver en grande"
+                    onClick={() => setWatchingKey("me")}
+                  >
+                    <video
+                      autoPlay muted playsInline
+                      ref={(el) => { if (el && el.srcObject !== screenStream) el.srcObject = screenStream; }}
+                    />
+                    <span>🖥️ Tu pantalla (vos)</span>
+                  </button>
+                )}
+                {Object.entries(remoteVideos).map(([key, stream]) => (
+                  <button
+                    key={key}
+                    type="button" className="voice-video-tile" title="Ver en grande"
+                    onClick={() => setWatchingKey(key)}
+                  >
+                    <video
+                      autoPlay playsInline
+                      ref={(el) => { if (el && el.srcObject !== stream) el.srcObject = stream; }}
+                    />
+                    <span>🖥️ {nameOf(Number(key.split(":")[0]))}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div className="voice-lobby__actions">
               {joinedVoiceId === currentChannel.id ? (
                 <>
@@ -1469,6 +1559,12 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                   </Button>
                   <Button type="button" variant={deafened ? "danger" : "secondary"} onClick={toggleDeafen}>
                     {deafened ? "🔊 Dejar de ensordecer" : "🔇 Ensordecer"}
+                  </Button>
+                  <Button
+                    type="button" variant={screenStream ? "danger" : "secondary"}
+                    onClick={() => { void toggleScreenShare(); }}
+                  >
+                    {screenStream ? "⏹️ Dejar de compartir" : "🖥️ Compartir pantalla"}
                   </Button>
                   <Button type="button" variant="danger" onClick={() => leaveVoice()}>
                     Salir del canal
@@ -2006,6 +2102,30 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
             );
           })}
         </ul>
+      </Modal>
+
+      <Modal
+        open={watchingKey !== null}
+        onClose={() => setWatchingKey(null)}
+        title={
+          watchingKey === "me"
+            ? "Tu pantalla"
+            : watchingKey
+              ? `Pantalla de ${nameOf(Number(watchingKey.split(":")[0]))}`
+              : ""
+        }
+      >
+        {watchingStream && (
+          <video
+            className="voice-watch-video"
+            autoPlay
+            playsInline
+            muted={watchingKey === "me"}
+            ref={(el) => {
+              if (el && el.srcObject !== watchingStream) el.srcObject = watchingStream;
+            }}
+          />
+        )}
       </Modal>
 
       <Modal

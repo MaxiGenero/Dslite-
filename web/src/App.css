@@ -753,3 +753,45 @@
 .invite-row:disabled { opacity: 0.55; cursor: not-allowed; }
 .invite-row__handle { color: var(--ds-color-text-muted); font-size: var(--ds-font-size-xs); }
 .invite-row__already { margin-left: auto; color: var(--ds-color-text-muted); font-size: var(--ds-font-size-xs); }
+
+/* ── Pantallas compartidas en el canal de voz ──────────────────────────── */
+
+.voice-videos {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: var(--ds-space-3);
+  width: min(64rem, 100%);
+}
+.voice-video-tile {
+  position: relative;
+  padding: 0;
+  border: var(--ds-border-width) solid var(--ds-color-border-strong);
+  border-radius: var(--ds-radius-md);
+  background: #000;
+  overflow: hidden;
+  cursor: pointer;
+}
+.voice-video-tile video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+}
+.voice-video-tile span {
+  position: absolute;
+  left: var(--ds-space-2);
+  bottom: var(--ds-space-2);
+  padding: 2px var(--ds-space-2);
+  border-radius: var(--ds-radius-full);
+  background: rgb(0 0 0 / 0.65);
+  color: #fff;
+  font-size: var(--ds-font-size-xs);
+}
+.voice-watch-video {
+  display: block;
+  width: 100%;
+  max-height: 70vh;
+  background: #000;
+  border-radius: var(--ds-radius-md);
+}
+[data-theme="winamp"] .voice-video-tile { border: 2px outset #9a9a9a; }
