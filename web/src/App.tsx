@@ -3,12 +3,13 @@ import { AuthScreen } from "./components/AuthScreen";
 import { ChatApp } from "./components/ChatApp";
 import { ApiError, api, clearSession, getSavedUser, getToken, saveSession, type User } from "./api";
 
-const THEME_KEY = "discord-lite.theme";
+const THEME_KEY = "dslite.theme";
 
 export type Theme = "dark" | "light" | "winamp";
 
 function initialTheme(): Theme {
-  const saved = localStorage.getItem(THEME_KEY);
+  // Migra la preferencia guardada con la clave vieja (pre-renombre a DSlite).
+  const saved = localStorage.getItem(THEME_KEY) ?? localStorage.getItem("discord-lite.theme");
   return saved === "dark" || saved === "light" ? saved : "winamp";
 }
 
@@ -54,7 +55,7 @@ export default function App() {
         const update = await check();
         if (cancelled || !update) return;
         const ok = window.confirm(
-          `Hay una nueva versión de Discord-Lite (v${update.version}). ¿Actualizamos ahora?`,
+          `Hay una nueva versión de DSlite (v${update.version}). ¿Actualizamos ahora?`,
         );
         if (!ok) return;
         await update.downloadAndInstall();

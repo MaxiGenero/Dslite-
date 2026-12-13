@@ -29,7 +29,7 @@ try {
   console.log("1) El front sirve la app y la API responde por el proxy");
   const home = await fetch(BASE + "/");
   const html = await home.text();
-  assert(home.status === 200 && html.includes("<title>Discord-Lite</title>"), "GET / del front devuelve el HTML de la app");
+  assert(home.status === 200 && html.includes("<title>DSlite</title>"), "GET / del front devuelve el HTML de la app");
   const health = await api("GET", "/health");
   assert(health.status === 200 && health.data.status === "ok", "/health (proxied a :3000) responde ok");
 

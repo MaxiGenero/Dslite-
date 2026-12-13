@@ -1,4 +1,4 @@
-# Discord-Lite para Windows (Tauri) — instalador + auto-update
+# DSlite para Windows (Tauri) — instalador + auto-update
 
 La app de escritorio es un **cliente liviano**: carga el front compilado y
 habla con tu servidor público (no lleva API ni base adentro). Un solo
@@ -7,7 +7,7 @@ hay versión nueva, pregunta, descarga, instala y se reinicia sola.
 
 ```
 [acá editás] → bump de versión + tag vX.Y.Z → GitHub Actions (Windows)
-  → Release con Discord-Lite_x.y.z_x64-setup.exe + latest.json
+  → Release con DSlite_x.y.z_x64-setup.exe + latest.json
   → las apps instaladas se actualizan al abrir
 ```
 
@@ -18,7 +18,7 @@ El front/API en tu servidor se actualizan aparte al desplegar el server
 
 ### 1. Servidor público con URL fija
 Desplegá según `DEPLOY.md` (Render/Cloud Run) y anotá la URL, ej.
-`https://discord-lite-xxxx.onrender.com`. Esa es la dirección a la que se
+`https://dslite-xxxx.onrender.com`. Esa es la dirección a la que se
 conectan todos los instalados (y podés cambiarla en la pantalla de acceso:
 campo **Servidor**).
 
@@ -28,7 +28,7 @@ tiene que ser legible sin login), subí esta carpeta completa:
 
 ```bash
 cd ~/discord-lite
-git init && git add . && git commit -m "Discord-Lite completo (API + front + escritorio)"
+git init && git add . && git commit -m "DSlite completo (API + front + escritorio)"
 git remote add origin https://github.com/TU_USUARIO/TU_REPO.git
 git push -u origin main
 ```

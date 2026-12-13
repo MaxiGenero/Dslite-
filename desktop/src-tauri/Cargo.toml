@@ -1,7 +1,7 @@
 [package]
-name = "discord-lite-desktop"
+name = "dslite-desktop"
 version = "0.1.0"
-description = "Discord-Lite — app de escritorio (cliente del servidor)"
+description = "DSlite — app de escritorio (cliente del servidor)"
 edition = "2021"
 
 [build-dependencies]

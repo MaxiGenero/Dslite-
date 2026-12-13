@@ -1124,7 +1124,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     <div className="app-shell">
       {/* ── Riel de servidores ─────────────────────────────────────────── */}
       <nav className="server-rail" aria-label="Mis servidores">
-        <div className="rail-logo" title="Discord-Lite" aria-hidden="true">💬</div>
+        <div className="rail-logo" title="DSlite" aria-hidden="true">💬</div>
         {servers.map((s) => {
           const unreadCount = Object.entries(unread).reduce(
             (sum, [cid, n]) => (channelServer[Number(cid)] === s.id ? sum + n : sum), 0,
@@ -1170,7 +1170,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
       )}
       <aside className={`sidebar${mobileSidebarOpen ? " sidebar--open" : ""}`}>
         <div className="sidebar-header">
-          <span className="sidebar-title">{currentServer?.name ?? "Discord-Lite"}</span>
+          <span className="sidebar-title">{currentServer?.name ?? "DSlite"}</span>
           {currentServer?.role && <Badge tone={ROLE_TONE[currentServer.role]}>{ROLE_LABEL[currentServer.role]}</Badge>}
         </div>
 
@@ -1371,7 +1371,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
           </button>
           <div className="main-header__titles">
             <span className="main-header__channel">
-              {currentChannel ? `${currentChannel.type === "voice" ? "🔊" : "#"} ${currentChannel.name}` : "Discord-Lite"}
+              {currentChannel ? `${currentChannel.type === "voice" ? "🔊" : "#"} ${currentChannel.name}` : "DSlite"}
             </span>
             {currentChannel?.topic && <span className="main-header__topic">{currentChannel.topic}</span>}
           </div>
@@ -1856,7 +1856,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
         }
       >
         {modalError && <Alert tone="danger">{modalError}</Alert>}
-        <p className="modal-hint">La persona tiene que estar registrada en Discord-Lite. Escribí su <strong>username</strong> (no el nombre para mostrar); las mayúsculas no importan.</p>
+        <p className="modal-hint">La persona tiene que estar registrada en DSlite. Escribí su <strong>username</strong> (no el nombre para mostrar); las mayúsculas no importan.</p>
         <Input
           label="Username" requiredMark autoFocus
           value={inviteUsername}

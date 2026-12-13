@@ -1,9 +1,9 @@
 {
-  "name": "discord-lite-desktop",
+  "name": "dslite-desktop",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "App de escritorio de Discord-Lite (Tauri): carga el front compilado y se conecta a tu servidor.",
+  "description": "App de escritorio de DSlite (Tauri): carga el front compilado y se conecta a tu servidor.",
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",

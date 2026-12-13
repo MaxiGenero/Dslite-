@@ -55,7 +55,7 @@ export function AuthScreen({ onAuth, theme, onToggleTheme }: AuthScreenProps) {
       <div className="auth-box">
         <div className="auth-brand">
           <span className="auth-logo" aria-hidden="true">💬</span>
-          <h1>Discord-Lite</h1>
+          <h1>DSlite</h1>
           <p>{mode === "login" ? "¡Qué bueno verte de nuevo!" : "Creá tu cuenta para empezar"}</p>
         </div>
 
@@ -121,7 +121,7 @@ export function AuthScreen({ onAuth, theme, onToggleTheme }: AuthScreenProps) {
               autoComplete="off"
               value={serverUrl}
               onChange={(e) => setServerUrlState(e.target.value)}
-              placeholder="https://discord-lite-xxxx.onrender.com"
+              placeholder="https://dslite-xxxx.onrender.com"
               hint="Opcional: vacío = el mismo servidor que sirvió esta página."
             />
             <Button type="submit" loading={loading} className="auth-submit">

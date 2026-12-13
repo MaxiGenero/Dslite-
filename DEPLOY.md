@@ -1,4 +1,4 @@
-# Desplegar Discord-Lite (permanente, URL propia)
+# Desplegar DSlite (permanente, URL propia)
 
 Todo corre en **un solo proceso**: la API en `$PORT` sirve además el front
 compilado (`web/dist` lo genera el `Dockerfile`). No hay que configurar nada
@@ -9,7 +9,7 @@ del front en el hosting: mismo origen, WebSocket incluido.
 1. Subí este proyecto a un repo de GitHub (incluido `Dockerfile` y `render.yaml`).
 2. En [render.com](https://render.com): **New → Blueprint**, conectá el repo.
    Render lee `render.yaml`, construye la imagen y te da una URL
-   `https://discord-lite-xxxx.onrender.com`.
+   `https://dslite-xxxx.onrender.com`.
 
 Limitación del plan free: la instancia se duerme tras ~15 min sin uso
 (la primera visita tarda ~1 min en despertar) y el disco es efímero: los
@@ -22,21 +22,21 @@ Con un proyecto de GCP con billing habilitado:
 ```bash
 gcloud config set project TU_PROYECTO
 cd ~/discord-lite
-gcloud run deploy discord-lite --source . --region southamerica-east1 \
+gcloud run deploy dslite --source . --region southamerica-east1 \
   --allow-unauthenticated --set-env-vars HOST=0.0.0.0,JWT_SECRET=$(openssl rand -hex 32)
 ```
 
 Cloud Run inyecta `PORT` (8080) y la app lo respeta; la URL queda
-`https://discord-lite-xxxxx.run.app`. Ojo: SQLite vive en el filesystem
+`https://dslite-xxxxx.run.app`. Ojo: SQLite vive en el filesystem
 efímero de cada instancia (con `--min-instances=1` y poco tráfico alcanza
 para demo; para producción real haría falta una base externa).
 
 ## Opción C — Cualquier servidor con Docker
 
 ```bash
-docker build -t discord-lite .
-docker run -d --name discord-lite -p 3000:3000 \
-  -e JWT_SECRET=$(openssl rand -hex 32) discord-lite
+docker build -t dslite .
+docker run -d --name dslite -p 3000:3000 \
+  -e JWT_SECRET=$(openssl rand -hex 32) dslite
 # http://TU_SERVIDOR:3000
 ```
 

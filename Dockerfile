@@ -1,4 +1,4 @@
-# Discord-Lite en UN proceso: la API (puerto $PORT, default 3000) sirve
+# DSlite en UN proceso: la API (puerto $PORT, default 3000) sirve
 # además el front compilado desde web/dist (ver src/app.js).
 # Vale para Render, Fly.io, Cloud Run, Railway o cualquier host Docker.
 

@@ -1,7 +1,7 @@
 # ds/ — Design System vendorizado
 
 Copia de `../../design-system/src` (`tokens/`, `styles/`, `components/`),
-incluida adentro de este proyecto para que `discord-lite` sea desplegable
+incluida adentro de este proyecto para que `dslite` sea desplegable
 por sí solo (Docker/hosting) sin depender de carpetas hermanas.
 
 **No editar acá:** los cambios se hacen en `../design-system` y después se

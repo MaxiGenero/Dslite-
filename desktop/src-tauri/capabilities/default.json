@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permisos minimos de la app Discord-Lite",
+  "description": "Permisos minimos de la app DSlite",
   "windows": ["main"],
   "permissions": ["core:default", "updater:default", "process:default"]
 }

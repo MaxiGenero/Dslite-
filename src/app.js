@@ -59,7 +59,7 @@ export function buildApp() {
   // (Con build presente, esa ruta cae en el fallback SPA de arriba.)
   if (!servingWeb) {
     app.get("/", async () => ({
-      name: "Discord-Lite API",
+      name: "DSlite API",
       status: "ok",
       health: "/health",
       auth: { register: "POST /auth/register", login: "POST /auth/login" },

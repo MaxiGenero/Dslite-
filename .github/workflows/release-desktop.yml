@@ -51,7 +51,7 @@ jobs:
         with:
           projectPath: ./desktop
           tagName: ${{ github.ref_name }}
-          releaseName: "Discord-Lite ${{ github.ref_name }}"
+          releaseName: "DSlite ${{ github.ref_name }}"
           releaseBody: "Instalador de Windows y artefactos de actualización automática."
           releaseDraft: false
           prerelease: false

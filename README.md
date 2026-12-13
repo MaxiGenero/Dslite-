@@ -1,4 +1,4 @@
-# Discord-Lite API
+# DSlite API
 
 API estilo Discord (usuarios, servidores, canales, mensajes + tiempo real por
 WebSocket) pensada para consumir **lo mínimo**: un solo proceso Node,
@@ -46,8 +46,8 @@ mensajes agrupados por autor, separadores por día, badges de no leídos e
 indicador «escribiendo…», canales de voz WebRTC con mute/ensordecer e
 indicador de quién habla, y temas claro, oscuro y **Winamp** (aspecto
 clásico Winamp 2.x; se elige con el botón de tema y queda guardado).
-El token queda en `localStorage` (`discord-lite.token` / `discord-lite.user`);
-la URL del servidor API en `discord-lite.serverUrl` (vacío = mismo origen;
+El token queda en `localStorage` (`dslite.token` / `dslite.user`);
+la URL del servidor API en `dslite.serverUrl` (vacío = mismo origen;
 en el build de escritorio se preselecciona con `VITE_API_URL`).
 
 **Un solo puerto (producción):** con `npm run build` en `web/`, la propia API

@@ -1,9 +1,9 @@
 {
-  "name": "discord-lite-web",
+  "name": "dslite-web",
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "Frontend de Discord-Lite: React + TypeScript reutilizando el Design System local (../design-system).",
+  "description": "Frontend de DSlite: React + TypeScript reutilizando el Design System local (../design-system).",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

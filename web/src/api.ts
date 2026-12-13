@@ -1,4 +1,4 @@
-// Cliente de la API de Discord-Lite (ver ../README.md para el detalle de rutas).
+// Cliente de la API de DSlite (ver ../README.md para el detalle de rutas).
 // En desarrollo todo va al mismo origen: Vite proxea a 127.0.0.1:3000 (vite.config.ts).
 
 export interface User {
@@ -56,9 +56,26 @@ export class ApiError extends Error {
   }
 }
 
-const TOKEN_KEY = "discord-lite.token";
-const USER_KEY = "discord-lite.user";
-const SERVER_KEY = "discord-lite.serverUrl";
+const TOKEN_KEY = "dslite.token";
+const USER_KEY = "dslite.user";
+const SERVER_KEY = "dslite.serverUrl";
+// Claves previas al renombre a DSlite: se migran solas al leer (no se pierde la sesión).
+const LEGACY_KEYS = {
+  token: "discord-lite.token",
+  user: "discord-lite.user",
+  serverUrl: "discord-lite.serverUrl",
+};
+
+function storageGet(key: string, legacyKey: string): string | null {
+  const value = localStorage.getItem(key);
+  if (value !== null) return value;
+  const legacy = localStorage.getItem(legacyKey);
+  if (legacy !== null) {
+    localStorage.setItem(key, legacy);
+    localStorage.removeItem(legacyKey);
+  }
+  return legacy;
+}
 
 // URL del servidor API. Orden: lo guardado en el login > VITE_API_URL (build) > mismo origen ("").
 // En la web (dev 5173 y producción :3000) queda vacío y todo sigue relativo, como siempre;
@@ -72,7 +89,7 @@ function normalizeServerUrl(raw: string): string {
 }
 
 export function getServerUrl(): string {
-  const stored = localStorage.getItem(SERVER_KEY);
+  const stored = storageGet(SERVER_KEY, LEGACY_KEYS.serverUrl);
   if (stored !== null) return normalizeServerUrl(stored);
   return normalizeServerUrl(import.meta.env.VITE_API_URL ?? "");
 }
@@ -86,12 +103,12 @@ function apiBase(): string {
 }
 
 export function getToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
+  return storageGet(TOKEN_KEY, LEGACY_KEYS.token);
 }
 
 export function getSavedUser(): User | null {
   try {
-    const raw = localStorage.getItem(USER_KEY);
+    const raw = storageGet(USER_KEY, LEGACY_KEYS.user);
     return raw ? (JSON.parse(raw) as User) : null;
   } catch {
     return null;
@@ -106,6 +123,8 @@ export function saveSession(token: string, user: User): void {
 export function clearSession(): void {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(USER_KEY);
+  localStorage.removeItem(LEGACY_KEYS.token);
+  localStorage.removeItem(LEGACY_KEYS.user);
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
