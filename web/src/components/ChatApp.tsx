@@ -342,6 +342,10 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     const serverId = selectedServerIdRef.current;
     if (!serverId || joiningVoice) return;
     if (joinedVoiceRef.current?.channelId === channel.id) return;
+    if (dmCallRef.current) {
+      pushToast({ title: "Canal de voz", text: "Terminá la llamada directa actual antes de unirte a un canal de voz." });
+      return;
+    }
     setVoiceError(null);
     setJoiningVoice(true);
     try {
@@ -1255,6 +1259,8 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                   className={`channel-row${ch.id === selectedChannelId ? " channel-row--active" : ""}`}
                   aria-current={ch.id === selectedChannelId ? "true" : undefined}
                   onClick={() => { setSelectedChannelId(ch.id); setMobileSidebarOpen(false); }}
+                  onDoubleClick={() => { if (ch.type === "voice") void joinVoice(ch); }}
+                  title={ch.type === "voice" ? "Doble click para unirte al canal de voz" : undefined}
                 >
                   <span aria-hidden="true">{ch.type === "voice" ? "🔊" : "#"}</span>
                   <span className="channel-name">{ch.name}</span>
@@ -1461,6 +1467,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
 
             <p className="voice-lobby__note">
               Audio peer-to-peer (WebRTC) entre los conectados. El navegador va a pedir permiso de micrófono.
+              Tip: doble click en el canal de la lista también te une directo.
             </p>
           </div>
         ) : currentChannel ? (
