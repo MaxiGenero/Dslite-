@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS users (
   display_name  TEXT    NOT NULL DEFAULT '',
   password_hash TEXT    NOT NULL,
   salt          TEXT    NOT NULL,
+  recovery_hash TEXT,
+  recovery_salt TEXT,
   created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -63,6 +65,12 @@ CREATE INDEX IF NOT EXISTS idx_members_user        ON server_members(user_id);
 // Migración para bases ya creadas: servidores públicos descubribles (default privado).
 if (!db.prepare("PRAGMA table_info(servers)").all().some((c) => c.name === "is_public")) {
   db.exec("ALTER TABLE servers ADD COLUMN is_public INTEGER NOT NULL DEFAULT 0");
+}
+// Migración: código de recuperación para restablecer la contraseña (usuarios viejos quedan en NULL).
+for (const col of ["recovery_hash", "recovery_salt"]) {
+  if (!db.prepare("PRAGMA table_info(users)").all().some((c) => c.name === col)) {
+    db.exec(`ALTER TABLE users ADD COLUMN ${col} TEXT`);
+  }
 }
 
 export const q = {

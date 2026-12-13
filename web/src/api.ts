@@ -48,6 +48,7 @@ export interface Member extends User {
 export interface AuthResponse {
   user: User;
   token: string;
+  recovery_code?: string; // Solo al registrarse: guardarlo, no se repite
 }
 
 export class ApiError extends Error {
@@ -157,6 +158,10 @@ export const api = {
     request<AuthResponse>("/auth/register", json({ username, password, display_name: displayName || undefined })),
   login: (username: string, password: string) =>
     request<AuthResponse>("/auth/login", json({ username, password })),
+  resetPassword: (username: string, recoveryCode: string, newPassword: string) =>
+    request<{ recovery_code: string }>("/auth/reset-password", json({ username, recovery_code: recoveryCode, new_password: newPassword })),
+  regenerateRecovery: (password: string) =>
+    request<{ recovery_code: string }>("/users/me/recovery-code", { method: "PATCH", body: JSON.stringify({ password }) }),
   me: () => request<User>("/users/me"),
   updateMe: (displayName: string) =>
     request<User>("/users/me", { method: "PATCH", body: JSON.stringify({ display_name: displayName }) }),

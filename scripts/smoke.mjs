@@ -233,6 +233,33 @@ assert(!foundPrivate.data.some((s) => s.id === pub.data.id), "al pasarlo a priva
 const joinPrivate = await api("POST", `/servers/${pub.data.id}/join`, { token: outsider.data.token, body: {} });
 assert(joinPrivate.status === 403, "unirse a un servidor privado sin invitación → 403");
 
+console.log("10) Restablecer contraseña con código de recuperación");
+const resetUsername = `reset_${suffix}`;
+const regReset = await api("POST", "/auth/register", { body: { username: resetUsername, password: "password123" } });
+assert(regReset.status === 201 && regReset.data.recovery_code, "el registro devuelve el código de recuperación (una vez)");
+const wrongCode = await api("POST", "/auth/reset-password", {
+  body: { username: resetUsername, recovery_code: "XXXXX-XXXXX-XXXXX-XXXXX", new_password: "nuevaclave123" },
+});
+assert(wrongCode.status === 401, "código incorrecto → 401");
+const resetOk = await api("POST", "/auth/reset-password", {
+  body: { username: resetUsername, recovery_code: regReset.data.recovery_code, new_password: "nuevaclave123" },
+});
+assert(resetOk.status === 200 && resetOk.data.recovery_code && resetOk.data.recovery_code !== regReset.data.recovery_code, "con el código correcto cambia la clave y rota el código");
+const loginOld = await api("POST", "/auth/login", { body: { username: resetUsername, password: "password123" } });
+assert(loginOld.status === 401, "la contraseña vieja ya no entra");
+const loginNew = await api("POST", "/auth/login", { body: { username: resetUsername, password: "nuevaclave123" } });
+assert(loginNew.status === 200 && loginNew.data.token, "la contraseña nueva entra");
+const reuseOld = await api("POST", "/auth/reset-password", {
+  body: { username: resetUsername, recovery_code: regReset.data.recovery_code, new_password: "otraclave456" },
+});
+assert(reuseOld.status === 401, "el código viejo no sirve dos veces");
+const regen = await api("PATCH", "/users/me/recovery-code", { token: loginNew.data.token, body: { password: "nuevaclave123" } });
+assert(regen.status === 200 && regen.data.recovery_code, "logueado regenera su código confirmando la contraseña");
+const resetAgain = await api("POST", "/auth/reset-password", {
+  body: { username: resetUsername, recovery_code: regen.data.recovery_code, new_password: "otraclave456" },
+});
+assert(resetAgain.status === 200, "el código regenerado también restablece");
+
 outWs.close();
 anaWs.close();
 ws.close();

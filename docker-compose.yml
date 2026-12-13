@@ -1,0 +1,17 @@
+# DSlite en una VM propia: un solo contenedor + volumen persistente.
+# La base SQLite vive en ./data del host: sobrevive reinicios y redeploys
+# (a diferencia del filesystem efímero de Render free).
+services:
+  dslite:
+    build: .
+    container_name: dslite
+    restart: unless-stopped
+    ports:
+      - "80:3000"
+    env_file:
+      - .env
+    environment:
+      HOST: 0.0.0.0
+      DATABASE_PATH: data/app.db
+    volumes:
+      - ./data:/app/data

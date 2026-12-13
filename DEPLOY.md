@@ -40,6 +40,38 @@ docker run -d --name dslite -p 3000:3000 \
 # http://TU_SERVIDOR:3000
 ```
 
+## Opción D — VM propia permanente y gratis (Oracle Always Free) ⭐ persistencia real
+
+La única vía **gratis y persistente**: tu base SQLite vive en el disco de la
+VM y sobrevive reinicios y redeploys (en Render free se borra). Oracle Cloud
+tiene un nivel Always Free (sin vencimiento): cuenta en
+<https://www.oracle.com/cloud/free/> (pide verificación de identidad/tarjeta,
+sin cargo) → crear una VM **Always Free** (shape Ampere A1 Flex, 2 OCPU /
+12 GB, o la micro AMD) con Ubuntu y tu clave SSH pública.
+
+1. En la red de la VM (VCN → Security List), agregá una regla de ingreso
+   **TCP 80** desde `0.0.0.0/0`.
+2. Conectate por SSH (`ssh ubuntu@TU_IP_PUBLICO`; en Windows, PowerShell trae
+   OpenSSH) — o usá la terminal de Oracle Cloud Shell.
+3. Instalá con un comando:
+
+```bash
+git clone https://github.com/MaxiGenero/Dslite-.git && cd Dslite- && bash install.sh
+```
+
+`install.sh` instala Docker si falta, genera el `.env` con un `JWT_SECRET`
+propio, construye la imagen y levanta `docker-compose.yml` (puerto host 80 →
+3000, volumen `./data` persistente). Tu URL permanente queda
+`http://LA_IP_DE_LA_VM`.
+
+- **Actualizar:** `git pull && sudo docker compose up -d --build` (los datos
+  en `./data` no se tocan).
+- **Backup:** copiá `data/app.db` (con el servicio parado o con `sqlite3
+  .backup`) a otro lado; restaurarlo es volver a dejar ese archivo en `./data`.
+- Recién con esto tienen sentido cuentas, servidores y configuraciones
+  permanentes: cada usuario que ingresa encuentra sus servidores tal cual
+  los dejó la última vez.
+
 ## Variables de entorno
 
 | Variable | Default | Nota |
