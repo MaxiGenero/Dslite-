@@ -12,9 +12,10 @@ RUN npm run build
 
 # ── Runtime: solo la API + el dist ya compilado ────────────────────────────
 FROM node:24-alpine AS runtime
+# Sin PORT fijo: el código usa 3000 por defecto y los hosts que inyectan
+# PORT (HF Spaces: 7860, Render, Cloud Run) pisan ese default.
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
-    PORT=3000 \
     DATABASE_PATH=data/app.db
 WORKDIR /app
 
