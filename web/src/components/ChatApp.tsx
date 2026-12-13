@@ -107,6 +107,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [deafened, setDeafened] = useState(false);
   const [speaking, setSpeaking] = useState<Record<string, boolean>>({});
+  const [notice, setNotice] = useState<{ text: string; serverId: number } | null>(null);
 
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -375,6 +376,13 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     return () => clearInterval(id);
   }, [joinedVoiceId]);
 
+  // El aviso de "te agregaron a un servidor" se auto-descarta.
+  useEffect(() => {
+    if (!notice) return;
+    const id = setTimeout(() => setNotice(null), 8000);
+    return () => clearTimeout(id);
+  }, [notice]);
+
   // Limpieza de "escribiendo…" vencidos.
   useEffect(() => {
     const id = setInterval(() => {
@@ -542,7 +550,17 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
           }
           case "SERVER_MEMBER_ADD": {
             const d = data as { server_id: number; user: User };
-            if (d.user.id === user.id) reloadServers().catch(handleError);
+            if (d.user.id === user.id) {
+              reloadServers()
+                .then((rows) => {
+                  const s = rows.find((r) => r.id === d.server_id);
+                  setNotice({
+                    text: s ? `Te agregaron al servidor “${s.name}”.` : "Te agregaron a un servidor nuevo.",
+                    serverId: d.server_id,
+                  });
+                })
+                .catch(handleError);
+            }
             else if (d.server_id === selectedServerIdRef.current && selectedServerIdRef.current !== null) {
               api.listMembers(selectedServerIdRef.current).then(setMembers).catch(handleError);
             }
@@ -1057,6 +1075,20 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
         {error && (
           <div className="main-alert">
             <Alert tone="danger" title="Algo no salió bien" onDismiss={() => setError(null)}>{error}</Alert>
+          </div>
+        )}
+
+        {notice && (
+          <div className="main-alert">
+            <Alert tone="success" title="Nueva invitación" onDismiss={() => setNotice(null)}>
+              {notice.text}{" "}
+              <Button
+                type="button" size="sm"
+                onClick={() => { setSelectedServerId(notice.serverId); setNotice(null); }}
+              >
+                Abrir servidor
+              </Button>
+            </Alert>
           </div>
         )}
 
