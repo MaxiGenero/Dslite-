@@ -88,8 +88,18 @@ export function serverRoutes(app, hub) {
 
     const username = optionalString(request.body?.username, "username");
     let target = username ? q.userByUsername.get(username) : null;
+    // Tolerancia al escribir: username sin importar mayúsculas y, como último
+    // recurso, nombre para mostrar si es único (ej. invitar a "Flor" cuando el
+    // username es "Florbcorrea").
+    if (!target && username) {
+      target = db.prepare("SELECT * FROM users WHERE username = ? COLLATE NOCASE").get(username) ?? null;
+    }
+    if (!target && username) {
+      const byDisplay = db.prepare("SELECT * FROM users WHERE display_name = ?").all(username);
+      if (byDisplay.length === 1) target = byDisplay[0];
+    }
     if (!target && request.body?.user_id) target = q.userById.get(parseId(request.body.user_id, "user_id"));
-    if (!target) throw httpError(404, "Usuario no encontrado");
+    if (!target) throw httpError(404, "Usuario no encontrado: escribí el username exacto de la persona (no el nombre para mostrar)");
     if (isMember(id, target.id)) throw httpError(409, "El usuario ya es miembro");
 
     db.prepare("INSERT INTO server_members (server_id, user_id, role) VALUES (?, ?, 'member')").run(id, target.id);

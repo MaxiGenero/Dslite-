@@ -1442,7 +1442,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
         }
       >
         {modalError && <Alert tone="danger">{modalError}</Alert>}
-        <p className="modal-hint">La persona tiene que estar registrada en Discord-Lite.</p>
+        <p className="modal-hint">La persona tiene que estar registrada en Discord-Lite. Escribí su <strong>username</strong> (no el nombre para mostrar); las mayúsculas no importan.</p>
         <Input
           label="Username" requiredMark autoFocus
           value={inviteUsername}
