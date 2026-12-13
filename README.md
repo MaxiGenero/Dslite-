@@ -141,6 +141,16 @@ por par (quien entra inicia), mute y salida limpia al cambiar de servidor,
 borrar el canal o cerrar sesión. Alcanza para grupos chicos; escalar a
 muchos usuarios requeriría un SFU.
 
+**Invitaciones y llamadas directas:** `VOICE_INVITE {to_user_id, server_id,
+channel_id}` le llega como notificación a las sesiones abiertas del invitado
+(solo si es miembro del servidor) con botón para unirse al canal. La llamada
+1:1 usa `DM_CALL {to_user_id, call_id}`, `DM_SIGNAL {to_user_id, call_id,
+kind, payload}` y `DM_HANGUP {to_user_id, call_id, reason}` (declined/busy/
+no-answer/ended): el hub los reenvía a las sesiones del otro usuario y el
+front negocia WebRTC por `call_id`, con panel de llamada (aceptar/rechazar,
+mute, ensordecer, colgar) y timeout de timbre de 30 s. Las notificaciones
+del front son toasts con acción (abrir servidor, unirse a voz) y auto-cierre.
+
 ## Ejemplo rápido con curl
 
 ```bash

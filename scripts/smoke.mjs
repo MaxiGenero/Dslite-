@@ -162,6 +162,50 @@ assert(
   "ana recibe el TYPING de beto (relay a los miembros)",
 );
 
+console.log("8) Invitación a canal de voz + llamada directa entre usuarios");
+const outsider = await api("POST", "/auth/register", { body: { username: `outsider_${suffix}`, password: "password123" } });
+const outEvents = [];
+const outWs = new WebSocket(`ws://127.0.0.1:3000/ws?token=${outsider.data.token}`);
+await new Promise((resolve, reject) => { outWs.on("open", resolve); outWs.on("error", reject); });
+outWs.on("message", (raw) => outEvents.push(JSON.parse(raw.toString())));
+await new Promise((r) => setTimeout(r, 200));
+
+anaWs.send(JSON.stringify({ type: "VOICE_INVITE", data: { to_user_id: b.data.user.id, server_id: server.data.id, channel_id: voiceCh.data.id } }));
+await new Promise((r) => setTimeout(r, 300));
+assert(
+  wsEvents.some((e) => e.type === "VOICE_INVITE" && e.data.channel_name === "Lounge" && e.data.from_user_id === a.data.user.id),
+  "beto recibe la invitación al canal de voz Lounge",
+);
+
+anaWs.send(JSON.stringify({ type: "VOICE_INVITE", data: { to_user_id: outsider.data.user.id, server_id: server.data.id, channel_id: voiceCh.data.id } }));
+await new Promise((r) => setTimeout(r, 300));
+assert(
+  !outEvents.some((e) => e.type === "VOICE_INVITE"),
+  "un usuario que no es miembro NO recibe la invitación",
+);
+
+anaWs.send(JSON.stringify({ type: "DM_CALL", data: { to_user_id: b.data.user.id, call_id: "smoke-dm-1" } }));
+await new Promise((r) => setTimeout(r, 300));
+assert(
+  wsEvents.some((e) => e.type === "DM_CALL" && e.data.call_id === "smoke-dm-1" && e.data.from_user_id === a.data.user.id),
+  "beto recibe la llamada directa de ana",
+);
+
+anaWs.send(JSON.stringify({ type: "DM_SIGNAL", data: { to_user_id: b.data.user.id, call_id: "smoke-dm-1", kind: "offer", payload: { type: "offer", sdp: "fake" } } }));
+await new Promise((r) => setTimeout(r, 300));
+assert(
+  wsEvents.some((e) => e.type === "DM_SIGNAL" && e.data.kind === "offer" && e.data.call_id === "smoke-dm-1"),
+  "la señalización de la llamada directa llega a beto",
+);
+
+anaWs.send(JSON.stringify({ type: "DM_HANGUP", data: { to_user_id: b.data.user.id, call_id: "smoke-dm-1", reason: "ended" } }));
+await new Promise((r) => setTimeout(r, 300));
+assert(
+  wsEvents.some((e) => e.type === "DM_ENDED" && e.data.call_id === "smoke-dm-1"),
+  "beto se entera de que la llamada directa terminó",
+);
+
+outWs.close();
 anaWs.close();
 ws.close();
 console.log("\nSMOKE OK — la API funciona de punta a punta.");

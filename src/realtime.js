@@ -105,6 +105,10 @@ export class RealtimeHub {
     else if (msg?.type === "VOICE_LEAVE") this.leaveVoice(client);
     else if (msg?.type === "SIGNAL") this.forwardSignal(client, msg.data ?? {});
     else if (msg?.type === "TYPING") this.relayTyping(client, msg.data ?? {});
+    else if (msg?.type === "VOICE_INVITE") this.inviteToVoice(client, msg.data ?? {});
+    else if (msg?.type === "DM_CALL") this.relayDmCall(client, msg.data ?? {});
+    else if (msg?.type === "DM_SIGNAL") this.relayToUser(client, msg.data?.to_user_id, "DM_SIGNAL", msg.data ?? {});
+    else if (msg?.type === "DM_HANGUP") this.relayToUser(client, msg.data?.to_user_id, "DM_ENDED", msg.data ?? {});
     // Tipos desconocidos se ignoran (el gateway es solo de lectura salvo voz).
   }
 
@@ -153,6 +157,64 @@ export class RealtimeHub {
     this.broadcast(serverId, "VOICE_STATE", {
       user_id: client.userId, client_id: client.clientId,
       server_id: serverId, channel_id: channelId, joined: false,
+    });
+  }
+
+  // Invitación a un canal de voz: llega como notificación a las sesiones
+  // abiertas del usuario invitado, que decide si se une.
+  inviteToVoice(client, data) {
+    const serverId = Number(data.server_id);
+    const channelId = Number(data.channel_id);
+    const toUserId = Number(data.to_user_id);
+    const channel = Number.isInteger(channelId) ? q.channelById.get(channelId) : null;
+    if (!channel || channel.type !== "voice" || channel.server_id !== serverId) return;
+    if (!memberRole(serverId, client.userId) || !memberRole(serverId, toUserId)) return;
+    const target = q.userById.get(toUserId);
+    if (!target) return;
+    const from = q.userById.get(client.userId);
+    const server = q.serverById.get(serverId);
+    this.sendToUser(toUserId, "VOICE_INVITE", {
+      from_user_id: client.userId,
+      from_client_id: client.clientId,
+      from_name: from?.display_name || from?.username,
+      server_id: serverId,
+      server_name: server?.name,
+      channel_id: channelId,
+      channel_name: channel.name,
+    });
+  }
+
+  // Llamada directa 1:1: el hub solo reenvía la señalización (DM_CALL /
+  // DM_SIGNAL / DM_ENDED) a todas las sesiones abiertas del otro usuario.
+  relayDmCall(client, data) {
+    const toUserId = Number(data.to_user_id);
+    if (!Number.isInteger(toUserId) || toUserId === client.userId) return;
+    const target = q.userById.get(toUserId);
+    if (!target) return;
+    const from = q.userById.get(client.userId);
+    this.sendToUser(toUserId, "DM_CALL", {
+      call_id: data.call_id,
+      from_user_id: client.userId,
+      from_client_id: client.clientId,
+      from_name: from?.display_name || from?.username,
+    });
+  }
+
+  sendToUser(userId, type, data) {
+    for (const client of this.clients) {
+      if (client.userId === userId) this.send(client, type, data);
+    }
+  }
+
+  relayToUser(client, toUserIdRaw, type, data) {
+    const toUserId = Number(toUserIdRaw);
+    if (!Number.isInteger(toUserId) || toUserId === client.userId) return;
+    if (!q.userById.get(toUserId)) return;
+    this.sendToUser(toUserId, type, {
+      ...data,
+      to_user_id: undefined,
+      from_user_id: client.userId,
+      from_client_id: client.clientId,
     });
   }
 

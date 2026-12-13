@@ -30,6 +30,30 @@ interface SignalData {
   payload: unknown;
 }
 
+interface DmSignalData {
+  call_id: string;
+  from_user_id: number;
+  from_client_id: number;
+  kind: SignalKind;
+  payload: unknown;
+}
+
+interface DmCall {
+  callId: string;
+  peerUserId: number;
+  peerName: string;
+  phase: "ringing-out" | "ringing-in" | "connecting" | "connected";
+}
+
+interface Toast {
+  id: number;
+  title: string;
+  text: string;
+  actionLabel?: string;
+  onAction?: () => void;
+  durationMs?: number;
+}
+
 function peerKey(userId: number, clientId: number): string {
   return `${userId}:${clientId}`;
 }
@@ -107,7 +131,13 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [deafened, setDeafened] = useState(false);
   const [speaking, setSpeaking] = useState<Record<string, boolean>>({});
-  const [notice, setNotice] = useState<{ text: string; serverId: number } | null>(null);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [dmCall, setDmCall] = useState<DmCall | null>(null);
+  const [dmRemoteStream, setDmRemoteStream] = useState<MediaStream | null>(null);
+  const [dmMuted, setDmMuted] = useState(false);
+  const [dmDeafened, setDmDeafened] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [inviteTargetId, setInviteTargetId] = useState<number | null>(null);
 
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -146,6 +176,11 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   const lastTypingSentRef = useRef(0);
   const analysersRef = useRef<Map<string, AnalyserNode>>(new Map());
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const dmCallRef = useRef<DmCall | null>(null);
+  const dmStreamRef = useRef<MediaStream | null>(null);
+  const dmPcRef = useRef<RTCPeerConnection | null>(null);
+  const pendingDmOfferRef = useRef<unknown>(null);
+  const pendingDmIceRef = useRef<unknown[]>([]);
 
   useEffect(() => { selectedServerIdRef.current = selectedServerId; }, [selectedServerId]);
   useEffect(() => { selectedChannelIdRef.current = selectedChannelId; }, [selectedChannelId]);
@@ -352,9 +387,223 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     localStreamRef.current?.getAudioTracks().forEach((track) => { track.enabled = next ? false : !muted; });
   }
 
+  // ── Notificaciones toast ───────────────────────────────────────────────────
+  function pushToast(t: Omit<Toast, "id">) {
+    const id = Date.now() + Math.random();
+    setToasts((prev) => [...prev.slice(-3), { ...t, id }]);
+    setTimeout(() => setToasts((prev) => prev.filter((x) => x.id !== id)), t.durationMs ?? 10000);
+  }
+
+  function dismissToast(id: number) {
+    setToasts((prev) => prev.filter((x) => x.id !== id));
+  }
+
+  // ── Llamada directa 1:1 (señalización DM_* por el hub) ──────────────────────
+  function updateDmCall(next: DmCall | null) {
+    dmCallRef.current = next;
+    setDmCall(next);
+  }
+
+  function nameOf(userId: number, fallback?: string): string {
+    return members.find((m) => m.id === userId)?.display_name ?? fallback ?? `Usuario ${userId}`;
+  }
+
+  function cleanupDmCall() {
+    dmPcRef.current?.close();
+    dmPcRef.current = null;
+    dmStreamRef.current?.getTracks().forEach((track) => track.stop());
+    dmStreamRef.current = null;
+    pendingDmOfferRef.current = null;
+    pendingDmIceRef.current = [];
+    analysersRef.current.delete("me-dm");
+    setDmRemoteStream(null);
+    setDmMuted(false);
+    setDmDeafened(false);
+    updateDmCall(null);
+  }
+
+  function endDmCall(reason: string) {
+    const call = dmCallRef.current;
+    if (call) sendWs("DM_HANGUP", { to_user_id: call.peerUserId, call_id: call.callId, reason });
+    cleanupDmCall();
+  }
+
+  function createDmPeer(peerUserId: number, callId: string, initiator: boolean): RTCPeerConnection {
+    const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
+    dmPcRef.current = pc;
+    const stream = dmStreamRef.current;
+    if (stream) stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+    pc.onicecandidate = (e) => {
+      if (e.candidate) {
+        sendWs("DM_SIGNAL", { to_user_id: peerUserId, call_id: callId, kind: "ice", payload: e.candidate.toJSON() });
+      }
+    };
+    pc.ontrack = (e) => {
+      const remote = e.streams[0];
+      if (remote) {
+        ensureAnalyser(`dm:${callId}`, remote);
+        setDmRemoteStream(remote);
+        const call = dmCallRef.current;
+        if (call && call.phase !== "connected") updateDmCall({ ...call, phase: "connected" });
+      }
+    };
+    if (initiator) {
+      void pc.createOffer()
+        .then((offer) => pc.setLocalDescription(offer))
+        .then(() => {
+          if (pc.localDescription) {
+            sendWs("DM_SIGNAL", { to_user_id: peerUserId, call_id: callId, kind: "offer", payload: pc.localDescription.toJSON() });
+          }
+        })
+        .catch(() => pushToast({ title: "Llamada", text: "No se pudo iniciar la conexión de voz." }));
+    }
+    return pc;
+  }
+
+  async function startDmCall(target: { id: number; display_name: string }) {
+    if (dmCallRef.current) return;
+    if (joinedVoiceRef.current) {
+      pushToast({ title: "Llamada directa", text: "Salí del canal de voz actual antes de hacer una llamada directa." });
+      return;
+    }
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      pushToast({ title: "Llamada directa", text: "No se pudo acceder al micrófono (permiso denegado o sin HTTPS)." });
+      return;
+    }
+    dmStreamRef.current = stream;
+    ensureAnalyser("me-dm", stream);
+    const callId = `dm-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    updateDmCall({ callId, peerUserId: target.id, peerName: target.display_name, phase: "ringing-out" });
+    createDmPeer(target.id, callId, true);
+    sendWs("DM_CALL", { to_user_id: target.id, call_id: callId });
+  }
+
+  async function acceptDmCall() {
+    const call = dmCallRef.current;
+    if (!call || call.phase !== "ringing-in") return;
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      pushToast({ title: "Llamada directa", text: "No se pudo acceder al micrófono (permiso denegado o sin HTTPS)." });
+      endDmCall("declined");
+      return;
+    }
+    dmStreamRef.current = stream;
+    ensureAnalyser("me-dm", stream);
+    updateDmCall({ ...call, phase: "connecting" });
+    const pc = createDmPeer(call.peerUserId, call.callId, false);
+    const offer = pendingDmOfferRef.current;
+    pendingDmOfferRef.current = null;
+    if (offer) {
+      try {
+        await pc.setRemoteDescription(offer as RTCSessionDescriptionInit);
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        if (pc.localDescription) {
+          sendWs("DM_SIGNAL", { to_user_id: call.peerUserId, call_id: call.callId, kind: "answer", payload: pc.localDescription.toJSON() });
+        }
+        for (const ice of pendingDmIceRef.current) await pc.addIceCandidate(ice as RTCIceCandidateInit).catch(() => undefined);
+        pendingDmIceRef.current = [];
+      } catch {
+        pushToast({ title: "Llamada directa", text: "No se pudo establecer la conexión de voz." });
+        endDmCall("ended");
+      }
+    }
+  }
+
+  async function handleDmSignal(d: DmSignalData) {
+    const call = dmCallRef.current;
+    if (!call || call.callId !== d.call_id) return;
+    try {
+      if (d.kind === "offer") {
+        // Antes de atender, la oferta queda guardada sin aplicar.
+        if (call.phase === "ringing-in") {
+          pendingDmOfferRef.current = d.payload;
+          return;
+        }
+        const pc = dmPcRef.current;
+        if (!pc) return;
+        await pc.setRemoteDescription(d.payload as RTCSessionDescriptionInit);
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        if (pc.localDescription) {
+          sendWs("DM_SIGNAL", { to_user_id: call.peerUserId, call_id: call.callId, kind: "answer", payload: pc.localDescription.toJSON() });
+        }
+      } else if (d.kind === "answer") {
+        const pc = dmPcRef.current;
+        if (pc) await pc.setRemoteDescription(d.payload as RTCSessionDescriptionInit);
+      } else if (d.kind === "ice" && d.payload) {
+        const pc = dmPcRef.current;
+        if (pc) await pc.addIceCandidate(d.payload as RTCIceCandidateInit);
+        else pendingDmIceRef.current.push(d.payload);
+      }
+    } catch {
+      // Señalización tardía/duplicada: se ignora.
+    }
+  }
+
+  function toggleDmMute() {
+    if (dmDeafened) return;
+    const next = !dmMuted;
+    dmStreamRef.current?.getAudioTracks().forEach((track) => { track.enabled = !next; });
+    setDmMuted(next);
+  }
+
+  function toggleDmDeafen() {
+    const next = !dmDeafened;
+    setDmDeafened(next);
+    dmStreamRef.current?.getAudioTracks().forEach((track) => { track.enabled = next ? false : !dmMuted; });
+  }
+
+  // Unirme a un canal de voz de otro servidor (desde una invitación recibida).
+  async function joinVoiceById(serverId: number, channelId: number) {
+    if (dmCallRef.current) {
+      pushToast({ title: "Canal de voz", text: "Terminá la llamada directa actual antes de unirte a un canal de voz." });
+      return;
+    }
+    try {
+      if (selectedServerIdRef.current !== serverId) {
+        selectedServerIdRef.current = serverId; // joinVoice lee el ref: lo adelanto
+        setSelectedServerId(serverId);
+        const chs = await api.listChannels(serverId);
+        setChannels(chs);
+        setChannelServer((prev) => ({ ...prev, ...Object.fromEntries(chs.map((c) => [c.id, serverId])) }));
+        const ch = chs.find((c) => c.id === channelId);
+        if (ch) {
+          setSelectedChannelId(ch.id);
+          await joinVoice(ch);
+        }
+      } else {
+        const ch = channels.find((c) => c.id === channelId);
+        if (ch) await joinVoice(ch);
+      }
+    } catch (err) {
+      handleError(err);
+    }
+  }
+
+  function submitVoiceInvite() {
+    if (!currentServer || currentChannel?.type !== "voice" || inviteTargetId === null) return;
+    sendWs("VOICE_INVITE", {
+      to_user_id: inviteTargetId,
+      server_id: currentServer.id,
+      channel_id: currentChannel.id,
+    });
+    setInviteOpen(false);
+    pushToast({
+      title: "Invitación enviada",
+      text: `Invitamos a ${nameOf(inviteTargetId)} a 🔊 ${currentChannel.name} (si está conectado, la ve al instante).`,
+      durationMs: 6000,
+    });
+  }
+
   // Nivel de audio en vivo: marca quién está hablando (propio y remotos).
   useEffect(() => {
-    if (joinedVoiceId === null) return;
+    if (joinedVoiceId === null && !dmCall) return;
     const id = setInterval(() => {
       const next: Record<string, boolean> = {};
       analysersRef.current.forEach((analyser, key) => {
@@ -374,14 +623,20 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
       });
     }, 160);
     return () => clearInterval(id);
-  }, [joinedVoiceId]);
+  }, [joinedVoiceId, dmCall?.callId]);
 
-  // El aviso de "te agregaron a un servidor" se auto-descarta.
+  // Sin respuesta después de 30 s: corto la llamada que esté sonando.
   useEffect(() => {
-    if (!notice) return;
-    const id = setTimeout(() => setNotice(null), 8000);
+    if (!dmCall || (dmCall.phase !== "ringing-out" && dmCall.phase !== "ringing-in")) return;
+    const phase = dmCall.phase;
+    const id = setTimeout(() => {
+      endDmCall(phase === "ringing-out" ? "no-answer" : "declined");
+      pushToast({ title: "Llamada sin respuesta", text: `Nadie atendió la llamada${phase === "ringing-in" ? " entrante" : ""}.` });
+    }, 30000);
     return () => clearTimeout(id);
-  }, [notice]);
+    // Solo al cambiar de fase/llamada, no en cada render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dmCall?.callId, dmCall?.phase]);
 
   // Limpieza de "escribiendo…" vencidos.
   useEffect(() => {
@@ -554,9 +809,11 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
               reloadServers()
                 .then((rows) => {
                   const s = rows.find((r) => r.id === d.server_id);
-                  setNotice({
+                  pushToast({
+                    title: "Nueva invitación",
                     text: s ? `Te agregaron al servidor “${s.name}”.` : "Te agregaron a un servidor nuevo.",
-                    serverId: d.server_id,
+                    actionLabel: "Abrir servidor",
+                    onAction: () => setSelectedServerId(d.server_id),
                   });
                 })
                 .catch(handleError);
@@ -577,6 +834,55 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
             } else if (d.server_id === selectedServerIdRef.current) {
               setMembers((prev) => prev.filter((m) => m.id !== d.user_id));
             }
+            break;
+          }
+          case "DM_CALL": {
+            const d = data as { call_id: string; from_user_id: number; from_name?: string };
+            if (dmCallRef.current) {
+              sendWs("DM_HANGUP", { to_user_id: d.from_user_id, call_id: d.call_id, reason: "busy" });
+              break;
+            }
+            pendingDmOfferRef.current = null;
+            pendingDmIceRef.current = [];
+            updateDmCall({
+              callId: d.call_id,
+              peerUserId: d.from_user_id,
+              peerName: d.from_name ?? nameOf(d.from_user_id),
+              phase: "ringing-in",
+            });
+            break;
+          }
+          case "DM_SIGNAL":
+            void handleDmSignal(data as DmSignalData);
+            break;
+          case "DM_ENDED": {
+            const d = data as { call_id: string; reason?: string };
+            const call = dmCallRef.current;
+            if (call && call.callId === d.call_id) {
+              cleanupDmCall();
+              pushToast({
+                title: "Llamada finalizada",
+                text:
+                  d.reason === "declined" ? `${call.peerName} rechazó la llamada.`
+                  : d.reason === "busy" ? `${call.peerName} está en otra llamada.`
+                  : d.reason === "no-answer" ? `Sin respuesta de ${call.peerName}.`
+                  : `${call.peerName} cortó la llamada.`,
+              });
+            }
+            break;
+          }
+          case "VOICE_INVITE": {
+            const d = data as {
+              from_name?: string; server_id: number; server_name?: string;
+              channel_id: number; channel_name?: string;
+            };
+            pushToast({
+              title: "Invitación a canal de voz",
+              text: `${d.from_name ?? "Alguien"} te invita a 🔊 ${d.channel_name ?? "un canal de voz"} (${d.server_name ?? "un servidor"}).`,
+              durationMs: 20000,
+              actionLabel: "Unirme",
+              onAction: () => { void joinVoiceById(d.server_id, d.channel_id); },
+            });
             break;
           }
           case "VOICE_PEERS": {
@@ -1078,19 +1384,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
           </div>
         )}
 
-        {notice && (
-          <div className="main-alert">
-            <Alert tone="success" title="Nueva invitación" onDismiss={() => setNotice(null)}>
-              {notice.text}{" "}
-              <Button
-                type="button" size="sm"
-                onClick={() => { setSelectedServerId(notice.serverId); setNotice(null); }}
-              >
-                Abrir servidor
-              </Button>
-            </Alert>
-          </div>
-        )}
+
 
         {!currentServer ? (
           <div className="main-empty">
@@ -1157,6 +1451,13 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                 </Button>
               )}
             </div>
+
+            <Button
+              type="button" variant="outline"
+              onClick={() => { setInviteTargetId(null); setModalError(null); setInviteOpen(true); }}
+            >
+              📨 Invitar a un usuario a este canal
+            </Button>
 
             <p className="voice-lobby__note">
               Audio peer-to-peer (WebRTC) entre los conectados. El navegador va a pedir permiso de micrófono.
@@ -1357,6 +1658,17 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                   <span className="member-row__handle">@{m.username}</span>
                 </div>
                 <Badge tone={ROLE_TONE[m.role]}>{ROLE_LABEL[m.role]}</Badge>
+                {m.id !== user.id && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title={`Llamar a ${m.display_name}`}
+                    aria-label={`Llamar a ${m.display_name}`}
+                    onClick={() => { void startDmCall(m); }}
+                  >
+                    📞
+                  </button>
+                )}
                 {canManage && m.id !== user.id && (
                   <button
                     type="button"
@@ -1396,6 +1708,76 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
           />
         ))}
       </div>
+
+      {/* Notificaciones (invitaciones, llamadas, avisos) */}
+      <div className="toasts" aria-live="polite">
+        {toasts.map((t) => (
+          <div key={t.id} className="toast" role="status">
+            <div className="toast__body">
+              <strong>{t.title}</strong>
+              <p>{t.text}</p>
+            </div>
+            {t.actionLabel && t.onAction && (
+              <Button
+                type="button" size="sm"
+                onClick={() => { t.onAction?.(); dismissToast(t.id); }}
+              >
+                {t.actionLabel}
+              </Button>
+            )}
+            <button type="button" className="icon-btn" aria-label="Descartar notificación" onClick={() => dismissToast(t.id)}>
+              ✕
+            </button>
+          </div>
+        ))}
+      </div>
+
+      {/* Panel de llamada directa 1:1 */}
+      {dmCall && (
+        <div className="dm-call" role="dialog" aria-label="Llamada directa">
+          <span className={speaking[`dm:${dmCall.callId}`] || speaking["me-dm"] ? "dm-call__avatar dm-call__avatar--speaking" : "dm-call__avatar"}>
+            <Avatar name={dmCall.peerName} size="lg" />
+          </span>
+          <div className="dm-call__info">
+            <strong>{dmCall.peerName}</strong>
+            <span>
+              {dmCall.phase === "ringing-out" && "Llamando…"}
+              {dmCall.phase === "ringing-in" && "Te está llamando…"}
+              {dmCall.phase === "connecting" && "Conectando…"}
+              {dmCall.phase === "connected" && "En llamada"}
+            </span>
+          </div>
+          {dmCall.phase === "ringing-in" ? (
+            <>
+              <Button type="button" onClick={() => { void acceptDmCall(); }}>Aceptar</Button>
+              <Button type="button" variant="danger" onClick={() => endDmCall("declined")}>Rechazar</Button>
+            </>
+          ) : (
+            <>
+              {dmCall.phase === "connected" && (
+                <>
+                  <Button type="button" variant={dmMuted ? "danger" : "secondary"} disabled={dmDeafened} onClick={toggleDmMute}>
+                    {dmMuted ? "🔇" : "🎙️"}
+                  </Button>
+                  <Button type="button" variant={dmDeafened ? "danger" : "secondary"} onClick={toggleDmDeafen}>
+                    {dmDeafened ? "🔊" : "🔇"}
+                  </Button>
+                </>
+              )}
+              <Button type="button" variant="danger" onClick={() => endDmCall(dmCall.phase === "ringing-out" ? "cancelled" : "ended")}>
+                {dmCall.phase === "ringing-out" ? "Cancelar" : "Colgar"}
+              </Button>
+            </>
+          )}
+          <audio
+            autoPlay
+            muted={dmDeafened}
+            ref={(el) => {
+              if (el && dmRemoteStream && el.srcObject !== dmRemoteStream) el.srcObject = dmRemoteStream;
+            }}
+          />
+        </div>
+      )}
 
       {/* ── Modales ────────────────────────────────────────────────────── */}
       <Modal
@@ -1555,6 +1937,45 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
           onChange={(e) => setProfileName(e.target.value)}
           onKeyDown={enterSubmits(() => { void submitProfile(); })}
         />
+      </Modal>
+
+      <Modal
+        open={inviteOpen}
+        onClose={() => setInviteOpen(false)}
+        title={`Invitar a 🔊 ${currentChannel?.name ?? "canal de voz"}`}
+        footer={
+          <>
+            <Button type="button" variant="ghost" onClick={() => setInviteOpen(false)}>Cancelar</Button>
+            <Button type="button" disabled={inviteTargetId === null} onClick={() => submitVoiceInvite()}>
+              Enviar invitación
+            </Button>
+          </>
+        }
+      >
+        <p className="modal-hint">Le llega una notificación si está conectado. Al aceptarla se une directo a este canal.</p>
+        <ul className="invite-list">
+          {members.filter((m) => m.id !== user.id).length === 0 && (
+            <li className="invite-empty">No hay otros miembros en este servidor.</li>
+          )}
+          {members.filter((m) => m.id !== user.id).map((m) => {
+            const already = voiceUsers.some((v) => v.channel_id === currentChannel?.id && v.user_id === m.id);
+            return (
+              <li key={m.id}>
+                <button
+                  type="button"
+                  className={`invite-row${inviteTargetId === m.id ? " invite-row--selected" : ""}`}
+                  disabled={already}
+                  aria-pressed={inviteTargetId === m.id}
+                  onClick={() => setInviteTargetId(m.id)}
+                >
+                  <Avatar name={m.display_name} size="sm" />
+                  <span>{m.display_name} <span className="invite-row__handle">@{m.username}</span></span>
+                  {already && <span className="invite-row__already">ya está en el canal</span>}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
       </Modal>
 
       <Modal
