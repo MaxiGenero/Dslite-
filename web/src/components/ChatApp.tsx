@@ -1136,7 +1136,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
 
   // ── Acciones ────────────────────────────────────────────────────────────────
   async function submitCreateServer() {
-    if (!newServerName.trim()) return;
+    if (!newServerName.trim() || modalLoading) return;
     setModalLoading(true);
     setModalError(null);
     try {
@@ -1154,14 +1154,16 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   }
 
   async function submitCreateChannel() {
-    if (!selectedServerId || !newChannelName.trim()) return;
+    if (!selectedServerId || !newChannelName.trim() || modalLoading) return;
     setModalLoading(true);
     setModalError(null);
     try {
       const channel = await api.createChannel(
         selectedServerId, newChannelName.trim(), newChannelType, newChannelTopic.trim(),
       );
-      setChannels((prev) => [...prev, channel]);
+      // El hub también difunde CHANNEL_CREATE a esta misma sesión: deduplicar por id
+      // (el evento WS puede llegar antes que esta respuesta).
+      setChannels((prev) => (prev.some((c) => c.id === channel.id) ? prev : [...prev, channel]));
       if (channel.type === "text") setSelectedChannelId(channel.id);
       setChannelModalOpen(false);
       setNewChannelName("");
@@ -1348,7 +1350,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   }
 
   const enterSubmits = (fn: () => void) => (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") { e.preventDefault(); fn(); }
+    if (e.key === "Enter" && !e.repeat) { e.preventDefault(); fn(); }
   };
 
   const wsBadge =
