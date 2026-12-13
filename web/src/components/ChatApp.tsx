@@ -1656,8 +1656,8 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                     {m.id === user.id && <span className="member-row__you"> (vos)</span>}
                   </span>
                   <span className="member-row__handle">@{m.username}</span>
+                  <span className={`member-row__role member-row__role--${m.role}`}>{ROLE_LABEL[m.role]}</span>
                 </div>
-                <Badge tone={ROLE_TONE[m.role]}>{ROLE_LABEL[m.role]}</Badge>
                 {m.id !== user.id && (
                   <button
                     type="button"

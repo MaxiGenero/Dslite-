@@ -350,6 +350,15 @@
 .member-row__name { font-size: var(--ds-font-size-sm); font-weight: var(--ds-font-weight-medium); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .member-row__you { color: var(--ds-color-text-muted); font-weight: var(--ds-font-weight-regular); }
 .member-row__handle { font-size: var(--ds-font-size-xs); color: var(--ds-color-text-muted); }
+.member-row__role {
+  font-size: 0.625rem;
+  line-height: 1.3;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ds-color-text-muted);
+}
+.member-row__role--owner { color: var(--ds-color-text-brand); font-weight: var(--ds-font-weight-semibold); }
+.member-row__role--admin { color: var(--ds-color-warning); }
 
 .modal-hint { color: var(--ds-color-text-secondary); font-size: var(--ds-font-size-sm); margin-bottom: var(--ds-space-3); }
 
