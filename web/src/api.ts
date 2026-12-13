@@ -137,15 +137,23 @@ export const api = {
   login: (username: string, password: string) =>
     request<AuthResponse>("/auth/login", json({ username, password })),
   me: () => request<User>("/users/me"),
+  updateMe: (displayName: string) =>
+    request<User>("/users/me", { method: "PATCH", body: JSON.stringify({ display_name: displayName }) }),
 
   listServers: () => request<Server[]>("/servers"),
   createServer: (name: string) => request<Server>("/servers", json({ name })),
+  renameServer: (serverId: number, name: string) =>
+    request<Server>(`/servers/${serverId}`, { method: "PATCH", body: JSON.stringify({ name }) }),
+  deleteServer: (serverId: number) =>
+    request<void>(`/servers/${serverId}`, { method: "DELETE" }),
 
   listChannels: (serverId: number) => request<Channel[]>(`/servers/${serverId}/channels`),
   createChannel: (serverId: number, name: string, type: "text" | "voice", topic: string) =>
     request<Channel>(`/servers/${serverId}/channels`, json({ name, type, topic })),
   deleteChannel: (channelId: number) =>
     request<void>(`/channels/${channelId}`, { method: "DELETE" }),
+  updateChannel: (channelId: number, name: string, topic: string) =>
+    request<Channel>(`/channels/${channelId}`, { method: "PATCH", body: JSON.stringify({ name, topic }) }),
 
   listMembers: (serverId: number) => request<Member[]>(`/servers/${serverId}/members`),
   inviteMember: (serverId: number, username: string) =>

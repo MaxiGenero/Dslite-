@@ -104,7 +104,20 @@ export class RealtimeHub {
     if (msg?.type === "VOICE_JOIN") this.joinVoice(client, msg.data ?? {});
     else if (msg?.type === "VOICE_LEAVE") this.leaveVoice(client);
     else if (msg?.type === "SIGNAL") this.forwardSignal(client, msg.data ?? {});
+    else if (msg?.type === "TYPING") this.relayTyping(client, msg.data ?? {});
     // Tipos desconocidos se ignoran (el gateway es solo de lectura salvo voz).
+  }
+
+  // "Escribiendo…": relay efímero a los miembros del servidor (sin persistir).
+  relayTyping(client, data) {
+    const serverId = Number(data.server_id);
+    const channelId = Number(data.channel_id);
+    const channel = Number.isInteger(channelId) ? q.channelById.get(channelId) : null;
+    if (!channel || channel.server_id !== serverId) return;
+    if (!memberRole(serverId, client.userId)) return;
+    this.broadcast(serverId, "TYPING", {
+      user_id: client.userId, client_id: client.clientId, server_id: serverId, channel_id: channelId,
+    });
   }
 
   joinVoice(client, data) {

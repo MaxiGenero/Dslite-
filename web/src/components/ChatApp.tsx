@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Alert, Avatar, Badge, Button, Input, Modal, Select, type BadgeTone } from "@ds/components/index.ts";
 import {
   ApiError,
@@ -47,21 +47,43 @@ function initials(name: string): string {
   return name.trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase()).join("") || "?";
 }
 
-function formatTime(raw: string): string {
+function msgDate(raw: string): Date {
   // SQLite guarda "YYYY-MM-DD HH:MM:SS" en UTC: lo parseamos como tal.
-  const date = new Date(raw.includes("T") ? raw : `${raw.replace(" ", "T")}Z`);
+  return new Date(raw.includes("T") ? raw : `${raw.replace(" ", "T")}Z`);
+}
+
+function formatTime(raw: string): string {
+  const date = msgDate(raw);
   if (Number.isNaN(date.getTime())) return raw;
   return date.toLocaleString("es-AR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 
-interface ChatAppProps {
-  user: User;
-  theme: "dark" | "light";
-  onToggleTheme: () => void;
-  onLogout: () => void;
+function formatDay(raw: string): string {
+  const date = msgDate(raw);
+  if (Number.isNaN(date.getTime())) return raw.slice(0, 10);
+  return date.toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "long" });
 }
 
-export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) {
+interface ChatAppProps {
+  user: User;
+  theme: "dark" | "light" | "winamp";
+  onToggleTheme: () => void;
+  onLogout: () => void;
+  onUserUpdated?: (user: User) => void;
+}
+
+function nextThemeIcon(theme: ChatAppProps["theme"]): string {
+  return theme === "dark" ? "☀️" : theme === "light" ? "🎛️" : "🌙";
+}
+
+interface TypingUser {
+  user_id: number;
+  client_id: number;
+  channel_id: number;
+  until: number;
+}
+
+export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }: ChatAppProps) {
   const [servers, setServers] = useState<Server[]>([]);
   const [selectedServerId, setSelectedServerId] = useState<number | null>(null);
   const [channels, setChannels] = useState<Channel[]>([]);
@@ -79,6 +101,12 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
   const [joiningVoice, setJoiningVoice] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
+  const [unread, setUnread] = useState<Record<number, number>>({});
+  const [channelServer, setChannelServer] = useState<Record<number, number>>({});
+  const [typingUsers, setTypingUsers] = useState<TypingUser[]>([]);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [deafened, setDeafened] = useState(false);
+  const [speaking, setSpeaking] = useState<Record<string, boolean>>({});
 
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -97,6 +125,13 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
   const [modalLoading, setModalLoading] = useState(false);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [confirmLoading, setConfirmLoading] = useState(false);
+  const [renameServerOpen, setRenameServerOpen] = useState(false);
+  const [renameServerName, setRenameServerName] = useState("");
+  const [editChannelTarget, setEditChannelTarget] = useState<Channel | null>(null);
+  const [editChannelName, setEditChannelName] = useState("");
+  const [editChannelTopic, setEditChannelTopic] = useState("");
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [profileName, setProfileName] = useState("");
 
   const selectedServerIdRef = useRef<number | null>(null);
   const selectedChannelIdRef = useRef<number | null>(null);
@@ -107,6 +142,9 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
   const joinedVoiceRef = useRef<{ serverId: number; channelId: number } | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const lastTypingSentRef = useRef(0);
+  const analysersRef = useRef<Map<string, AnalyserNode>>(new Map());
+  const audioCtxRef = useRef<AudioContext | null>(null);
 
   useEffect(() => { selectedServerIdRef.current = selectedServerId; }, [selectedServerId]);
   useEffect(() => { selectedChannelIdRef.current = selectedChannelId; }, [selectedChannelId]);
@@ -114,6 +152,12 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
   const currentServer = servers.find((s) => s.id === selectedServerId) ?? null;
   const currentChannel = channels.find((c) => c.id === selectedChannelId) ?? null;
   const canManage = currentServer?.role === "owner" || currentServer?.role === "admin";
+
+  const typingHere = typingUsers.filter((u) => u.channel_id === selectedChannelId);
+  const typingNames = [...new Set(typingHere.map((u) => members.find((m) => m.id === u.user_id)?.display_name ?? "Alguien"))];
+  const othersInVoice = currentChannel?.type === "voice"
+    ? new Set(voiceUsers.filter((v) => v.channel_id === currentChannel.id && v.client_id !== myClientIdRef.current).map((v) => v.user_id)).size
+    : 0;
 
   const handleError = useCallback((err: unknown) => {
     if (err instanceof ApiError && err.status === 401) {
@@ -127,6 +171,16 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
     const rows = await api.listServers();
     setServers(rows);
     setSelectedServerId((prev) => prev ?? rows[0]?.id ?? null);
+    // Índice canal→servidor para los badges de no leídos del riel (sin esto
+    // solo conoceríamos los canales del servidor abierto).
+    const idx: Record<number, number> = {};
+    await Promise.allSettled(
+      rows.map(async (s) => {
+        const chs = await api.listChannels(s.id);
+        chs.forEach((c) => { idx[c.id] = s.id; });
+      }),
+    );
+    setChannelServer((prev) => ({ ...prev, ...idx }));
     return rows;
   }, []);
 
@@ -148,6 +202,16 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
 
   function sendSignal(toClientId: number, kind: SignalKind, payload: unknown) {
     sendWs("SIGNAL", { to_client_id: toClientId, kind, payload });
+  }
+
+  // Analizador de nivel de audio por stream (para resaltar quién habla).
+  function ensureAnalyser(key: string, stream: MediaStream) {
+    if (analysersRef.current.has(key)) return;
+    const ctx = (audioCtxRef.current ??= new AudioContext());
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 512;
+    ctx.createMediaStreamSource(stream).connect(analyser);
+    analysersRef.current.set(key, analyser);
   }
 
   function closePeer(key: string) {
@@ -180,7 +244,10 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
     };
     pc.ontrack = (e) => {
       const remote = e.streams[0];
-      if (remote) setRemoteStreams((prev) => ({ ...prev, [key]: remote }));
+      if (remote) {
+        ensureAnalyser(key, remote);
+        setRemoteStreams((prev) => ({ ...prev, [key]: remote }));
+      }
     };
 
     if (initiator) {
@@ -227,6 +294,11 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
     joinedVoiceRef.current = null;
     setJoinedVoiceId(null);
     setMuted(false);
+    setDeafened(false);
+    setSpeaking({});
+    analysersRef.current.clear();
+    void audioCtxRef.current?.close().catch(() => undefined);
+    audioCtxRef.current = null;
     setVoiceUsers((prev) => prev.filter((v) => v.client_id !== myClientIdRef.current));
   }
 
@@ -249,6 +321,8 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
       joinedVoiceRef.current = { serverId, channelId: channel.id };
       setJoinedVoiceId(channel.id);
       setMuted(false);
+      setDeafened(false);
+      if (localStreamRef.current) ensureAnalyser("me", localStreamRef.current);
       localStreamRef.current.getAudioTracks().forEach((track) => { track.enabled = true; });
       sendWs("VOICE_JOIN", { server_id: serverId, channel_id: channel.id });
     } catch (err) {
@@ -264,10 +338,54 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
   }
 
   function toggleMute() {
+    if (deafened) return;
     const next = !muted;
     localStreamRef.current?.getAudioTracks().forEach((track) => { track.enabled = !next; });
     setMuted(next);
   }
+
+  function toggleDeafen() {
+    const next = !deafened;
+    setDeafened(next);
+    // Ensordecer = no escuchar a nadie y micrófono apagado (estilo Discord).
+    localStreamRef.current?.getAudioTracks().forEach((track) => { track.enabled = next ? false : !muted; });
+  }
+
+  // Nivel de audio en vivo: marca quién está hablando (propio y remotos).
+  useEffect(() => {
+    if (joinedVoiceId === null) return;
+    const id = setInterval(() => {
+      const next: Record<string, boolean> = {};
+      analysersRef.current.forEach((analyser, key) => {
+        const data = new Uint8Array(analyser.frequencyBinCount);
+        analyser.getByteTimeDomainData(data);
+        let sum = 0;
+        for (let i = 0; i < data.length; i++) {
+          const v = (data[i] - 128) / 128;
+          sum += v * v;
+        }
+        next[key] = Math.sqrt(sum / data.length) > 0.03;
+      });
+      setSpeaking((prev) => {
+        const keys = Object.keys(next);
+        const same = keys.length === Object.keys(prev).length && keys.every((k) => prev[k] === next[k]);
+        return same ? prev : next;
+      });
+    }, 160);
+    return () => clearInterval(id);
+  }, [joinedVoiceId]);
+
+  // Limpieza de "escribiendo…" vencidos.
+  useEffect(() => {
+    const id = setInterval(() => {
+      setTypingUsers((prev) => {
+        const now = Date.now();
+        const next = prev.filter((u) => u.until > now);
+        return next.length === prev.length ? prev : next;
+      });
+    }, 700);
+    return () => clearInterval(id);
+  }, []);
 
   // Al desmontar (logout), apagamos micrófono y conexiones.
   useEffect(() => () => {
@@ -307,6 +425,12 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
       setHasOlder(false);
       return;
     }
+    setUnread((prev) => {
+      if (!(selectedChannelId in prev)) return prev;
+      const next = { ...prev };
+      delete next[selectedChannelId];
+      return next;
+    });
     setLoadingMessages(true);
     forceScrollRef.current = true;
     api.listMessages(selectedChannelId)
@@ -364,9 +488,14 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
             }
             break;
           }
-          case "MESSAGE_CREATE":
-            upsertMessage(data as Message);
+          case "MESSAGE_CREATE": {
+            const m = data as Message;
+            upsertMessage(m);
+            if (m.channel_id !== selectedChannelIdRef.current && m.author_id !== user.id) {
+              setUnread((prev) => ({ ...prev, [m.channel_id]: (prev[m.channel_id] ?? 0) + 1 }));
+            }
             break;
+          }
           case "MESSAGE_UPDATE": {
             const m = data as Message;
             setMessages((prev) => prev.map((p) => (p.id === m.id ? m : p)));
@@ -379,6 +508,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
           }
           case "CHANNEL_CREATE": {
             const ch = data as Channel;
+            setChannelServer((prev) => ({ ...prev, [ch.id]: ch.server_id }));
             if (ch.server_id === selectedServerIdRef.current) {
               setChannels((prev) => (prev.some((c) => c.id === ch.id) ? prev : [...prev, ch]));
             }
@@ -397,6 +527,12 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
               setMessages([]);
             }
             if (joinedVoiceRef.current?.channelId === d.id) leaveVoice();
+            setUnread((prev) => {
+              if (!(d.id in prev)) return prev;
+              const next = { ...prev };
+              delete next[d.id];
+              return next;
+            });
             break;
           }
           case "SERVER_UPDATE": {
@@ -456,6 +592,15 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
           case "SIGNAL":
             void handleSignal(data as SignalData);
             break;
+          case "TYPING": {
+            const d = data as { user_id: number; client_id: number; server_id: number; channel_id: number };
+            if (d.server_id !== selectedServerIdRef.current || d.client_id === myClientIdRef.current) break;
+            setTypingUsers((prev) => [
+              ...prev.filter((u) => u.client_id !== d.client_id),
+              { user_id: d.user_id, client_id: d.client_id, channel_id: d.channel_id, until: Date.now() + 3000 },
+            ]);
+            break;
+          }
           case "VOICE_ERROR": {
             setVoiceError((data as { message: string }).message);
             leaveVoice();
@@ -530,6 +675,51 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
       setInviteUsername("");
     } catch (err) {
       setModalError(err instanceof ApiError ? err.message : "No se pudo invitar al usuario.");
+    } finally {
+      setModalLoading(false);
+    }
+  }
+
+  async function submitRenameServer() {
+    if (!currentServer || !renameServerName.trim()) return;
+    setModalLoading(true);
+    setModalError(null);
+    try {
+      const updated = await api.renameServer(currentServer.id, renameServerName.trim());
+      setServers((prev) => prev.map((s) => (s.id === updated.id ? { ...s, ...updated } : s)));
+      setRenameServerOpen(false);
+    } catch (err) {
+      setModalError(err instanceof ApiError ? err.message : "No se pudo renombrar el servidor.");
+    } finally {
+      setModalLoading(false);
+    }
+  }
+
+  async function submitEditChannel() {
+    if (!editChannelTarget || !editChannelName.trim()) return;
+    setModalLoading(true);
+    setModalError(null);
+    try {
+      const updated = await api.updateChannel(editChannelTarget.id, editChannelName.trim(), editChannelTopic.trim());
+      setChannels((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      setEditChannelTarget(null);
+    } catch (err) {
+      setModalError(err instanceof ApiError ? err.message : "No se pudo editar el canal.");
+    } finally {
+      setModalLoading(false);
+    }
+  }
+
+  async function submitProfile() {
+    if (!profileName.trim()) return;
+    setModalLoading(true);
+    setModalError(null);
+    try {
+      const updated = await api.updateMe(profileName.trim());
+      onUserUpdated?.(updated);
+      setProfileOpen(false);
+    } catch (err) {
+      setModalError(err instanceof ApiError ? err.message : "No se pudo guardar tu nombre.");
     } finally {
       setModalLoading(false);
     }
@@ -611,7 +801,11 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
       {/* ── Riel de servidores ─────────────────────────────────────────── */}
       <nav className="server-rail" aria-label="Mis servidores">
         <div className="rail-logo" title="Discord-Lite" aria-hidden="true">💬</div>
-        {servers.map((s) => (
+        {servers.map((s) => {
+          const unreadCount = Object.entries(unread).reduce(
+            (sum, [cid, n]) => (channelServer[Number(cid)] === s.id ? sum + n : sum), 0,
+          );
+          return (
           <button
             key={s.id}
             type="button"
@@ -622,8 +816,14 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
             onClick={() => setSelectedServerId(s.id)}
           >
             {initials(s.name)}
+            {unreadCount > 0 && (
+              <span className="rail-unread" aria-label={`${unreadCount} sin leer`}>
+                {unreadCount > 99 ? "99+" : unreadCount}
+              </span>
+            )}
           </button>
-        ))}
+          );
+        })}
         <button
           type="button"
           className="rail-server rail-server--add"
@@ -636,11 +836,69 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
       </nav>
 
       {/* ── Sidebar: canales + usuario ─────────────────────────────────── */}
-      <aside className="sidebar">
+      {mobileSidebarOpen && (
+        <button
+          type="button"
+          className="sidebar-backdrop"
+          aria-label="Cerrar canales"
+          onClick={() => setMobileSidebarOpen(false)}
+        />
+      )}
+      <aside className={`sidebar${mobileSidebarOpen ? " sidebar--open" : ""}`}>
         <div className="sidebar-header">
           <span className="sidebar-title">{currentServer?.name ?? "Discord-Lite"}</span>
           {currentServer?.role && <Badge tone={ROLE_TONE[currentServer.role]}>{ROLE_LABEL[currentServer.role]}</Badge>}
         </div>
+
+        {currentServer && (
+          <div className="server-actions">
+            {canManage && (
+              <Button
+                type="button" variant="ghost" size="sm"
+                onClick={() => { setRenameServerName(currentServer.name); setModalError(null); setRenameServerOpen(true); }}
+              >
+                ✏️ Renombrar
+              </Button>
+            )}
+            {currentServer.role === "owner" ? (
+              <Button
+                type="button" variant="ghost" size="sm" className="server-actions__danger"
+                onClick={() =>
+                  setConfirm({
+                    title: `¿Borrar “${currentServer.name}”?`,
+                    body: "Se eliminan el servidor y todos sus canales y mensajes, para todos. No se puede deshacer.",
+                    action: async () => {
+                      const remaining = servers.filter((s) => s.id !== currentServer.id);
+                      await api.deleteServer(currentServer.id);
+                      setServers(remaining);
+                      if (selectedServerId === currentServer.id) setSelectedServerId(remaining[0]?.id ?? null);
+                    },
+                  })
+                }
+              >
+                Borrar
+              </Button>
+            ) : (
+              <Button
+                type="button" variant="ghost" size="sm" className="server-actions__danger"
+                onClick={() =>
+                  setConfirm({
+                    title: `¿Abandonar “${currentServer.name}”?`,
+                    body: "Dejás de ser miembro y perdés acceso a sus canales y mensajes.",
+                    action: async () => {
+                      const remaining = servers.filter((s) => s.id !== currentServer.id);
+                      await api.removeMember(currentServer.id, user.id);
+                      setServers(remaining);
+                      if (selectedServerId === currentServer.id) setSelectedServerId(remaining[0]?.id ?? null);
+                    },
+                  })
+                }
+              >
+                Abandonar
+              </Button>
+            )}
+          </div>
+        )}
 
         <div className="sidebar-scroll">
           <div className="sidebar-section-title">
@@ -672,11 +930,32 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
                   type="button"
                   className={`channel-row${ch.id === selectedChannelId ? " channel-row--active" : ""}`}
                   aria-current={ch.id === selectedChannelId ? "true" : undefined}
-                  onClick={() => setSelectedChannelId(ch.id)}
+                  onClick={() => { setSelectedChannelId(ch.id); setMobileSidebarOpen(false); }}
                 >
                   <span aria-hidden="true">{ch.type === "voice" ? "🔊" : "#"}</span>
                   <span className="channel-name">{ch.name}</span>
+                  {!!unread[ch.id] && (
+                    <span className="channel-unread" aria-label={`${unread[ch.id]} sin leer`}>
+                      {unread[ch.id] > 99 ? "99+" : unread[ch.id]}
+                    </span>
+                  )}
                 </button>
+                {canManage && (
+                  <button
+                    type="button"
+                    className="icon-btn channel-delete"
+                    title={`Editar canal ${ch.name}`}
+                    aria-label={`Editar canal ${ch.name}`}
+                    onClick={() => {
+                      setEditChannelTarget(ch);
+                      setEditChannelName(ch.name);
+                      setEditChannelTopic(ch.topic);
+                      setModalError(null);
+                    }}
+                  >
+                    ✏️
+                  </button>
+                )}
                 {canManage && (
                   <button
                     type="button"
@@ -706,11 +985,14 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
                       const member = members.find((m) => m.id === v.user_id);
                       const isMe = v.client_id === myClientIdRef.current;
                       return (
-                        <li key={v.client_id} className="voice-users__row">
+                        <li
+                          key={v.client_id}
+                          className={`voice-users__row${speaking[v.client_id === myClientIdRef.current ? "me" : peerKey(v.user_id, v.client_id)] ? " voice-users__row--speaking" : ""}`}
+                        >
                           <Avatar name={member?.display_name ?? `Usuario ${v.user_id}`} size="sm" />
                           <span className="voice-users__name">
                             {member?.display_name ?? member?.username ?? `Usuario ${v.user_id}`}
-                            {isMe && muted && <span aria-label="Silenciado"> 🔇</span>}
+                            {isMe && (muted || deafened) && <span aria-label="Silenciado"> 🔇</span>}
                           </span>
                         </li>
                       );
@@ -731,11 +1013,20 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
           <button
             type="button"
             className="icon-btn"
-            onClick={onToggleTheme}
-            title={theme === "dark" ? "Tema claro" : "Tema oscuro"}
-            aria-label={theme === "dark" ? "Cambiar a tema claro" : "Cambiar a tema oscuro"}
+            title="Editar tu nombre"
+            aria-label="Editar tu nombre para mostrar"
+            onClick={() => { setProfileName(user.display_name); setModalError(null); setProfileOpen(true); }}
           >
-            {theme === "dark" ? "☀️" : "🌙"}
+            ✏️
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onToggleTheme}
+            title="Cambiar tema"
+            aria-label="Cambiar tema"
+          >
+            {nextThemeIcon(theme)}
           </button>
           <Button type="button" variant="ghost" size="sm" onClick={onLogout} aria-label="Cerrar sesión">
             Salir
@@ -746,6 +1037,14 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
       {/* ── Área principal ─────────────────────────────────────────────── */}
       <main className="main">
         <header className="main-header">
+          <button
+            type="button"
+            className="icon-btn main-menu-btn"
+            aria-label="Mostrar u ocultar canales"
+            onClick={() => setMobileSidebarOpen((v) => !v)}
+          >
+            ☰
+          </button>
           <div className="main-header__titles">
             <span className="main-header__channel">
               {currentChannel ? `${currentChannel.type === "voice" ? "🔊" : "#"} ${currentChannel.name}` : "Discord-Lite"}
@@ -774,7 +1073,9 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
             <h2>Canal de voz: {currentChannel.name}</h2>
             <p className="voice-lobby__hint">
               {joinedVoiceId === currentChannel.id
-                ? "Estás conectado 🎙️ — hablá cuando quieras."
+                ? othersInVoice > 0
+                  ? `Estás conectado con ${othersInVoice} usuario${othersInVoice === 1 ? "" : "s"} 🎙️`
+                  : "Estás conectado 🎙️ — esperando a otros…"
                 : "Unite para hablar con los demás miembros en vivo."}
             </p>
 
@@ -789,12 +1090,16 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
               {voiceUsers.filter((v) => v.channel_id === currentChannel.id).map((v) => {
                 const member = members.find((m) => m.id === v.user_id);
                 const isMe = v.client_id === myClientIdRef.current;
+                const isSpeaking = speaking[isMe ? "me" : peerKey(v.user_id, v.client_id)];
                 return (
-                  <li key={v.client_id} className="voice-lobby__user">
+                  <li
+                    key={v.client_id}
+                    className={`voice-lobby__user${isSpeaking ? " voice-lobby__user--speaking" : ""}`}
+                  >
                     <Avatar name={member?.display_name ?? `Usuario ${v.user_id}`} size="md" />
                     <span>
                       {member?.display_name ?? member?.username ?? `Usuario ${v.user_id}`}
-                      {isMe ? (muted ? " 🔇 (vos, silenciado)" : " (vos)") : ""}
+                      {isMe ? (muted || deafened ? " 🔇 (vos, silenciado)" : " (vos)") : ""}
                     </span>
                   </li>
                 );
@@ -804,8 +1109,11 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
             <div className="voice-lobby__actions">
               {joinedVoiceId === currentChannel.id ? (
                 <>
-                  <Button type="button" variant={muted ? "danger" : "secondary"} onClick={toggleMute}>
+                  <Button type="button" variant={muted ? "danger" : "secondary"} disabled={deafened} onClick={toggleMute}>
                     {muted ? "🔇 Activar micrófono" : "🎙️ Silenciar"}
+                  </Button>
+                  <Button type="button" variant={deafened ? "danger" : "secondary"} onClick={toggleDeafen}>
+                    {deafened ? "🔊 Dejar de ensordecer" : "🔇 Ensordecer"}
                   </Button>
                   <Button type="button" variant="danger" onClick={() => leaveVoice()}>
                     Salir del canal
@@ -840,18 +1148,42 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
                   <p>Este es el comienzo del canal. Escribí el primer mensaje 👇</p>
                 </div>
               )}
-              {messages.map((m) => {
+              {messages.map((m, idx) => {
                 const isOwn = m.author_id === user.id;
                 const canDelete = isOwn || canManage;
+                const prev = messages[idx - 1];
+                const newDay = !prev || prev.created_at.slice(0, 10) !== m.created_at.slice(0, 10);
+                const grouped =
+                  !!prev &&
+                  !newDay &&
+                  prev.author_id === m.author_id &&
+                  editingId !== m.id &&
+                  msgDate(m.created_at).getTime() - msgDate(prev.created_at).getTime() < 5 * 60 * 1000;
                 return (
-                  <article key={m.id} className="message">
-                    <Avatar name={m.author?.display_name ?? m.author?.username ?? "?"} size="sm" />
+                  <Fragment key={m.id}>
+                    {newDay && (
+                      <div className="day-separator" role="separator">
+                        <span>{formatDay(m.created_at)}</span>
+                      </div>
+                    )}
+                  <article className={`message${grouped ? " message--grouped" : ""}`}>
+                    {grouped ? (
+                      <span className="message__gutter" aria-hidden="true">
+                        <time className="message__time-hover" dateTime={m.created_at}>
+                          {msgDate(m.created_at).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" })}
+                        </time>
+                      </span>
+                    ) : (
+                      <Avatar name={m.author?.display_name ?? m.author?.username ?? "?"} size="sm" />
+                    )}
                     <div className="message__body">
+                      {!grouped && (
                       <header className="message__head">
                         <span className="message__author">{m.author?.display_name ?? "Usuario eliminado"}</span>
                         <time className="message__time" dateTime={m.created_at}>{formatTime(m.created_at)}</time>
                         {m.edited_at && <span className="message__edited">(editado)</span>}
                       </header>
+                      )}
 
                       {editingId === m.id ? (
                         <div className="message__edit">
@@ -906,9 +1238,21 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
                       )}
                     </div>
                   </article>
+                  </Fragment>
                 );
               })}
             </div>
+
+            {typingNames.length > 0 && (
+              <p className="typing-indicator" aria-live="polite">
+                ✍️{" "}
+                {typingNames.length === 1
+                  ? `${typingNames[0]} está escribiendo…`
+                  : typingNames.length === 2
+                    ? `${typingNames[0]} y ${typingNames[1]} están escribiendo…`
+                    : `${typingNames[0]} y ${typingNames.length - 1} más están escribiendo…`}
+              </p>
+            )}
 
             <form className="composer" onSubmit={handleSend}>
               <label className="sr-only" htmlFor="composer-input">Escribir mensaje en {currentChannel.name}</label>
@@ -919,7 +1263,22 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
                 rows={1}
                 maxLength={2000}
                 placeholder={`Mensaje en #${currentChannel.name} (Enter para enviar)`}
-                onChange={(e) => setDraft(e.target.value)}
+                onChange={(e) => {
+                  setDraft(e.target.value);
+                  const now = Date.now();
+                  if (
+                    e.target.value &&
+                    now - lastTypingSentRef.current > 2500 &&
+                    selectedServerIdRef.current &&
+                    selectedChannelIdRef.current
+                  ) {
+                    lastTypingSentRef.current = now;
+                    sendWs("TYPING", {
+                      server_id: selectedServerIdRef.current,
+                      channel_id: selectedChannelIdRef.current,
+                    });
+                  }
+                }}
                 onKeyDown={onComposerKeyDown}
               />
               <span className="composer__count" aria-hidden="true">{draft.length}/2000</span>
@@ -998,6 +1357,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
           <audio
             key={key}
             autoPlay
+            muted={deafened}
             ref={(el) => {
               if (el && el.srcObject !== stream) el.srcObject = stream;
             }}
@@ -1089,6 +1449,79 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout }: ChatAppProps) 
           onChange={(e) => setInviteUsername(e.target.value)}
           onKeyDown={enterSubmits(() => { void submitInvite(); })}
           placeholder="Ej.: beto"
+        />
+      </Modal>
+
+      <Modal
+        open={renameServerOpen}
+        onClose={() => setRenameServerOpen(false)}
+        title="Renombrar servidor"
+        footer={
+          <>
+            <Button type="button" variant="ghost" onClick={() => setRenameServerOpen(false)}>Cancelar</Button>
+            <Button type="button" loading={modalLoading} disabled={!renameServerName.trim()} onClick={() => { void submitRenameServer(); }}>
+              Guardar
+            </Button>
+          </>
+        }
+      >
+        {modalError && <Alert tone="danger">{modalError}</Alert>}
+        <Input
+          label="Nombre del servidor" requiredMark autoFocus
+          value={renameServerName}
+          onChange={(e) => setRenameServerName(e.target.value)}
+          onKeyDown={enterSubmits(() => { void submitRenameServer(); })}
+        />
+      </Modal>
+
+      <Modal
+        open={editChannelTarget !== null}
+        onClose={() => setEditChannelTarget(null)}
+        title="Editar canal"
+        footer={
+          <>
+            <Button type="button" variant="ghost" onClick={() => setEditChannelTarget(null)}>Cancelar</Button>
+            <Button type="button" loading={modalLoading} disabled={!editChannelName.trim()} onClick={() => { void submitEditChannel(); }}>
+              Guardar
+            </Button>
+          </>
+        }
+      >
+        {modalError && <Alert tone="danger">{modalError}</Alert>}
+        <Input
+          label="Nombre" requiredMark autoFocus
+          value={editChannelName}
+          onChange={(e) => setEditChannelName(e.target.value)}
+          onKeyDown={enterSubmits(() => { void submitEditChannel(); })}
+        />
+        <Input
+          label="Tema (opcional)"
+          value={editChannelTopic}
+          onChange={(e) => setEditChannelTopic(e.target.value)}
+          placeholder="¿De qué se habla acá?"
+        />
+      </Modal>
+
+      <Modal
+        open={profileOpen}
+        onClose={() => setProfileOpen(false)}
+        title="Tu perfil"
+        footer={
+          <>
+            <Button type="button" variant="ghost" onClick={() => setProfileOpen(false)}>Cancelar</Button>
+            <Button type="button" loading={modalLoading} disabled={!profileName.trim()} onClick={() => { void submitProfile(); }}>
+              Guardar
+            </Button>
+          </>
+        }
+      >
+        {modalError && <Alert tone="danger">{modalError}</Alert>}
+        <p className="modal-hint">Tu nombre para mostrar en servidores y mensajes. Tu usuario de acceso sigue siendo <strong>@{user.username}</strong>.</p>
+        <Input
+          label="Nombre para mostrar" requiredMark autoFocus
+          value={profileName}
+          onChange={(e) => setProfileName(e.target.value)}
+          onKeyDown={enterSubmits(() => { void submitProfile(); })}
         />
       </Modal>
 

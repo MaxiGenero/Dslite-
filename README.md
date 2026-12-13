@@ -39,10 +39,16 @@ Con ambas corriendo, la prueba del front completo (incluye WS por el proxy):
 npm run smoke:web
 ```
 
-Incluye login/registro, servidores y canales (crear, borrar), miembros
-(invitar/expulsar), chat en tiempo real por WebSocket, editar/borrar mensajes
-y tema oscuro/claro. El token queda en `localStorage`
-(`discord-lite.token` / `discord-lite.user`).
+Incluye login/registro, servidores y canales (crear, editar, borrar),
+miembros (invitar/expulsar/abandonar), renombrar servidor y canal, editar
+tema y tu nombre para mostrar, chat en tiempo real por WebSocket con
+mensajes agrupados por autor, separadores por día, badges de no leídos e
+indicador «escribiendo…», canales de voz WebRTC con mute/ensordecer e
+indicador de quién habla, y temas claro, oscuro y **Winamp** (aspecto
+clásico Winamp 2.x; se elige con el botón de tema y queda guardado).
+El token queda en `localStorage` (`discord-lite.token` / `discord-lite.user`);
+la URL del servidor API en `discord-lite.serverUrl` (vacío = mismo origen;
+en el build de escritorio se preselecciona con `VITE_API_URL`).
 
 **Un solo puerto (producción):** con `npm run build` en `web/`, la propia API
 sirve el front compilado desde `web/dist` (mismo origen, puerto 3000; ruta

@@ -152,6 +152,16 @@ assert(
   "ana ve que beto salió del canal de voz",
 );
 
+ws.send(JSON.stringify({
+  type: "TYPING",
+  data: { server_id: server.data.id, channel_id: channelId },
+}));
+await new Promise((r) => setTimeout(r, 300));
+assert(
+  anaEvents.some((e) => e.type === "TYPING" && e.data.client_id === betoClientId && e.data.channel_id === channelId),
+  "ana recibe el TYPING de beto (relay a los miembros)",
+);
+
 anaWs.close();
 ws.close();
 console.log("\nSMOKE OK — la API funciona de punta a punta.");

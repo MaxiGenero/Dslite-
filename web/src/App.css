@@ -392,10 +392,278 @@
   .members { display: none; }
 }
 @media (max-width: 720px) {
-  .app-shell { grid-template-columns: 3.5rem 11.5rem minmax(0, 1fr); }
+  .app-shell { grid-template-columns: 3.5rem minmax(0, 1fr); }
   .rail-logo, .rail-server { width: 2.5rem; height: 2.5rem; }
   .rail-server--active::before { left: -0.5rem; }
   .messages { padding: var(--ds-space-3); }
   .composer { padding: var(--ds-space-2) var(--ds-space-3) var(--ds-space-3); }
   .composer__count { display: none; }
+  .main-menu-btn { display: inline-flex !important; }
+  .sidebar {
+    position: fixed;
+    top: 0; bottom: 0; left: 3.5rem;
+    width: 15rem;
+    z-index: 60;
+    transform: translateX(-115%);
+    transition: transform var(--ds-transition-fast);
+    box-shadow: var(--ds-shadow-lg);
+  }
+  .sidebar--open { transform: none; }
+  .sidebar-backdrop {
+    position: fixed; inset: 0; z-index: 55;
+    border: 0; background: var(--ds-color-overlay);
+  }
 }
+
+/* En pantallas táctiles no hay hover: las acciones se muestran siempre. */
+@media (hover: none) {
+  .message__actions { opacity: 1; }
+  .channel-delete { opacity: 1; }
+}
+
+.main-menu-btn { display: none; }
+
+/* ── Acciones de servidor, badges, agrupado, typing ────────────────────── */
+
+.server-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ds-space-1);
+  padding: var(--ds-space-2);
+  border-bottom: var(--ds-border-width) solid var(--ds-color-divider);
+}
+.server-actions__danger { color: var(--ds-color-danger) !important; }
+
+.rail-server { overflow: visible; }
+.rail-unread {
+  position: absolute;
+  top: -0.35rem;
+  right: -0.45rem;
+  z-index: 1;
+  min-width: 1.1rem;
+  height: 1.1rem;
+  padding: 0 0.3rem;
+  border-radius: var(--ds-radius-full);
+  border: 2px solid var(--ds-color-bg-subtle);
+  background: var(--ds-color-danger);
+  color: var(--ds-color-text-inverse);
+  font-size: 0.625rem;
+  font-weight: var(--ds-font-weight-bold);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.channel-unread {
+  margin-left: auto;
+  min-width: 1.1rem;
+  height: 1.1rem;
+  padding: 0 0.3rem;
+  border-radius: var(--ds-radius-full);
+  background: var(--ds-color-danger);
+  color: var(--ds-color-text-inverse);
+  font-size: 0.625rem;
+  font-weight: var(--ds-font-weight-bold);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.day-separator {
+  display: flex;
+  align-items: center;
+  gap: var(--ds-space-3);
+  margin: var(--ds-space-4) 0 var(--ds-space-2);
+  color: var(--ds-color-text-muted);
+  font-size: var(--ds-font-size-xs);
+  text-transform: capitalize;
+}
+.day-separator::before,
+.day-separator::after {
+  content: "";
+  flex: 1;
+  height: var(--ds-border-width);
+  background: var(--ds-color-divider);
+}
+
+.message--grouped { padding-top: 1px; padding-bottom: 1px; }
+.message__gutter { width: 2rem; flex-shrink: 0; text-align: right; }
+.message__time-hover { font-size: 0.625rem; color: var(--ds-color-text-muted); line-height: 2; opacity: 0; }
+.message--grouped:hover .message__time-hover { opacity: 1; }
+
+.typing-indicator {
+  padding: var(--ds-space-1) var(--ds-space-4) 0;
+  color: var(--ds-color-text-muted);
+  font-size: var(--ds-font-size-xs);
+  min-height: 1rem;
+}
+
+.voice-lobby__user { padding: 2px var(--ds-space-2); border-radius: var(--ds-radius-md); }
+.voice-lobby__user--speaking {
+  outline: 2px solid var(--ds-color-success);
+  outline-offset: 1px;
+}
+.voice-users__row--speaking .ds-avatar {
+  box-shadow: 0 0 0 2px var(--ds-color-success);
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   TEMA WINAMP (clásico Winamp 2.x): redefinición de tokens del design
+   system + detalles biselados/LCD. Se activa con data-theme="winamp".
+   ════════════════════════════════════════════════════════════════════════ */
+
+[data-theme="winamp"] {
+  --ds-color-brand-50: #e9ffe0;
+  --ds-color-brand-100: #c8ffb8;
+  --ds-color-brand-200: #9dff8a;
+  --ds-color-brand-300: #5cff4d;
+  --ds-color-brand-400: #26e625;
+  --ds-color-brand-500: #00c800;
+  --ds-color-brand-600: #00a300;
+  --ds-color-brand-700: #007d00;
+  --ds-color-brand-800: #005c00;
+  --ds-color-brand-900: #003d00;
+
+  --ds-color-success: #39ff39;
+  --ds-color-success-bg: #0b2e0b;
+  --ds-color-success-border: #1e7a1e;
+  --ds-color-warning: #ffff52;
+  --ds-color-warning-bg: #2e2e08;
+  --ds-color-warning-border: #8a8a1e;
+  --ds-color-danger: #ff6b6b;
+  --ds-color-danger-bg: #360f0f;
+  --ds-color-danger-border: #8a2626;
+  --ds-color-info: #39ff39;
+  --ds-color-info-bg: #123312;
+  --ds-color-info-border: #1e7a1e;
+
+  --ds-color-bg: #262626;
+  --ds-color-bg-subtle: #3d3d3d;
+  --ds-color-surface: #303030;
+  --ds-color-surface-hover: #4a4a4a;
+  --ds-color-surface-active: #565656;
+  --ds-color-overlay: rgb(0 0 0 / 0.7);
+
+  --ds-color-border: #141414;
+  --ds-color-border-strong: #6f6f6f;
+  --ds-color-divider: #1c1c1c;
+
+  --ds-color-text-primary: #e6f2cf;
+  --ds-color-text-secondary: #b3c4a1;
+  --ds-color-text-muted: #84967a;
+  --ds-color-text-inverse: #041f04;
+  --ds-color-text-brand: #39ff39;
+  --ds-color-text-disabled: #5c6a56;
+  --ds-color-focus-ring: rgb(57 255 57 / 0.45);
+
+  --ds-font-sans: Tahoma, Verdana, "Segoe UI", sans-serif;
+  --ds-radius-sm: 2px;
+  --ds-radius-md: 2px;
+  --ds-radius-lg: 3px;
+  --ds-radius-full: 6px;
+  --ds-shadow-sm: none;
+  --ds-shadow-md: none;
+  --ds-shadow-lg: 0 10px 30px rgb(0 0 0 / 0.6);
+}
+
+/* Paneles metálicos cepillados */
+[data-theme="winamp"] .server-rail,
+[data-theme="winamp"] .sidebar,
+[data-theme="winamp"] .members,
+[data-theme="winamp"] .user-bar {
+  background:
+    repeating-linear-gradient(90deg, rgb(255 255 255 / 0.035) 0 2px, rgb(0 0 0 / 0.06) 2px 4px),
+    linear-gradient(#4b4b4b, #353535);
+}
+
+/* Barras de título biseladas */
+[data-theme="winamp"] .sidebar-header,
+[data-theme="winamp"] .main-header {
+  background: linear-gradient(#4f4f4f, #2c2c2c);
+  border-bottom: 2px solid #101010;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.28), inset 0 -1px 0 rgb(0 0 0 / 0.6);
+}
+
+/* “LCD” verde con glow para títulos y autores */
+[data-theme="winamp"] .sidebar-title,
+[data-theme="winamp"] .main-header__channel,
+[data-theme="winamp"] .message__author {
+  font-family: "Courier New", ui-monospace, monospace;
+  color: #39ff39;
+  text-shadow: 0 0 7px rgb(57 255 57 / 0.65);
+}
+[data-theme="winamp"] .message__author { text-shadow: 0 0 5px rgb(57 255 57 / 0.4); }
+
+/* Botones con bisel outset/inset (clásico Winamp) */
+[data-theme="winamp"] .ds-btn {
+  border: 2px outset #9a9a9a;
+  border-radius: 2px;
+}
+[data-theme="winamp"] .ds-btn:active:not(:disabled) { border-style: inset; }
+[data-theme="winamp"] .ds-badge {
+  border: 1px outset #8a8a8a;
+  border-radius: 2px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+/* Entradas “hundidas” verde sobre negro */
+[data-theme="winamp"] .ds-input,
+[data-theme="winamp"] .ds-select,
+[data-theme="winamp"] .composer__input,
+[data-theme="winamp"] .message__edit-input {
+  background: #101408;
+  color: #aef29a;
+  border: 2px inset #777777;
+}
+[data-theme="winamp"] .ds-input::placeholder,
+[data-theme="winamp"] .composer__input::placeholder { color: #5c6a56; }
+
+/* Zona de mensajes como pantalla, composer como deck */
+[data-theme="winamp"] .messages {
+  background: linear-gradient(#1a1a1a, #212121);
+  box-shadow: inset 0 0 26px rgb(0 0 0 / 0.85);
+}
+[data-theme="winamp"] .composer {
+  background: linear-gradient(#3d3d3d, #2b2b2b);
+  border-top: 2px solid #101010;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.16);
+}
+
+/* Canal activo y servidor activo al estilo playlist/tack */
+[data-theme="winamp"] .channel-row--active {
+  background: #173a08;
+  color: #39ff39;
+  box-shadow: inset 3px 0 0 #39ff39;
+}
+[data-theme="winamp"] .rail-server {
+  border: 2px outset #8a8a8a;
+  border-radius: 4px;
+  background: #2e2e2e;
+}
+[data-theme="winamp"] .rail-server--active {
+  border-style: inset;
+  background: #0d3b12;
+  color: #39ff39;
+}
+[data-theme="winamp"] .rail-server--active::before { background: #39ff39; }
+[data-theme="winamp"] .rail-logo {
+  border: 2px outset #9a9a9a;
+  border-radius: 4px;
+}
+
+/* Ventanas y tarjetas con marco biselado */
+[data-theme="winamp"] .ds-card,
+[data-theme="winamp"] .ds-modal {
+  border: 2px outset #9a9a9a;
+  background: #333333;
+}
+
+/* Scrollbars gruesas metálicas */
+[data-theme="winamp"] ::-webkit-scrollbar { width: 12px; height: 12px; }
+[data-theme="winamp"] ::-webkit-scrollbar-track { background: #1a1a1a; }
+[data-theme="winamp"] ::-webkit-scrollbar-thumb {
+  background: #555555;
+  border: 2px outset #888888;
+}
+[data-theme="winamp"] .auth-logo { filter: drop-shadow(0 0 10px rgb(57 255 57 / 0.55)); }

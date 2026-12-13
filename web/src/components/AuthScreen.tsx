@@ -4,8 +4,12 @@ import { ApiError, api, getServerUrl, setServerUrl, type AuthResponse, type User
 
 interface AuthScreenProps {
   onAuth: (user: User, token: string) => void;
-  theme: "dark" | "light";
+  theme: "dark" | "light" | "winamp";
   onToggleTheme: () => void;
+}
+
+function nextThemeIcon(theme: AuthScreenProps["theme"]): string {
+  return theme === "dark" ? "☀️" : theme === "light" ? "🎛️" : "🌙";
 }
 
 export function AuthScreen({ onAuth, theme, onToggleTheme }: AuthScreenProps) {
@@ -42,9 +46,10 @@ export function AuthScreen({ onAuth, theme, onToggleTheme }: AuthScreenProps) {
         type="button"
         className="auth-theme-toggle"
         onClick={onToggleTheme}
-        aria-label={theme === "dark" ? "Cambiar a tema claro" : "Cambiar a tema oscuro"}
+        aria-label="Cambiar tema"
+        title="Cambiar tema"
       >
-        {theme === "dark" ? "☀️" : "🌙"}
+        {nextThemeIcon(theme)}
       </button>
 
       <div className="auth-box">

@@ -5,18 +5,22 @@ import { ApiError, api, clearSession, getSavedUser, getToken, saveSession, type 
 
 const THEME_KEY = "discord-lite.theme";
 
-function initialTheme(): "dark" | "light" {
-  return localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark";
+export type Theme = "dark" | "light" | "winamp";
+
+function initialTheme(): Theme {
+  const saved = localStorage.getItem(THEME_KEY);
+  return saved === "dark" || saved === "light" ? saved : "winamp";
 }
 
 export default function App() {
-  const [theme, setTheme] = useState<"dark" | "light">(initialTheme);
+  const [theme, setTheme] = useState<Theme>(initialTheme);
   const [user, setUser] = useState<User | null>(() => (getToken() ? getSavedUser() : null));
 
-  // Tema oscuro: solo cambia [data-theme] en <html>; los tokens se redefinen solos.
+  // Tema: solo cambia [data-theme] en <html>; los tokens --ds-* se redefinen
+  // solos (dark/light vienen del design system; winamp suma overrides en App.css).
   useEffect(() => {
-    if (theme === "dark") document.documentElement.dataset.theme = "dark";
-    else delete document.documentElement.dataset.theme;
+    if (theme === "light") delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = theme;
     localStorage.setItem(THEME_KEY, theme);
   }, [theme]);
 
@@ -74,11 +78,19 @@ export default function App() {
   }, []);
 
   const toggleTheme = useCallback(() => {
-    setTheme((t) => (t === "dark" ? "light" : "dark"));
+    setTheme((t) => (t === "dark" ? "light" : t === "light" ? "winamp" : "dark"));
+  }, []);
+
+  const handleUserUpdated = useCallback((u: User) => {
+    const token = getToken();
+    if (token) saveSession(token, u);
+    setUser(u);
   }, []);
 
   if (!user) {
     return <AuthScreen onAuth={handleAuth} theme={theme} onToggleTheme={toggleTheme} />;
   }
-  return <ChatApp user={user} theme={theme} onToggleTheme={toggleTheme} onLogout={handleLogout} />;
+  return (
+    <ChatApp user={user} theme={theme} onToggleTheme={toggleTheme} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />
+  );
 }
