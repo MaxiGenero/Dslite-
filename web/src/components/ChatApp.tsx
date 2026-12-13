@@ -1431,8 +1431,31 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                     <Avatar name={member?.display_name ?? `Usuario ${v.user_id}`} size="md" />
                     <span>
                       {member?.display_name ?? member?.username ?? `Usuario ${v.user_id}`}
-                      {isMe ? (muted || deafened ? " 🔇 (vos, silenciado)" : " (vos)") : ""}
+                      {isMe ? " (vos)" : ""}
                     </span>
+                    {isMe && (
+                      <span className="voice-lobby__user-actions">
+                        <button
+                          type="button"
+                          className={`icon-btn${muted ? " icon-btn--danger" : ""}`}
+                          disabled={deafened}
+                          title={muted ? "Activar micrófono" : "Silenciar micrófono"}
+                          aria-label={muted ? "Activar micrófono" : "Silenciar micrófono"}
+                          onClick={toggleMute}
+                        >
+                          {muted ? "🔇" : "🎙️"}
+                        </button>
+                        <button
+                          type="button"
+                          className={`icon-btn${deafened ? " icon-btn--danger" : ""}`}
+                          title={deafened ? "Volver a escuchar" : "Ensordecer (sin audio)"}
+                          aria-label={deafened ? "Volver a escuchar" : "Ensordecer (sin audio)"}
+                          onClick={toggleDeafen}
+                        >
+                          {deafened ? "🔇" : "🎧"}
+                        </button>
+                      </span>
+                    )}
                   </li>
                 );
               })}

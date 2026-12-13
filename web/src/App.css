@@ -392,6 +392,8 @@
 }
 .voice-lobby__empty { color: var(--ds-color-text-muted); text-align: center; }
 .voice-lobby__user { display: flex; align-items: center; gap: var(--ds-space-3); font-weight: var(--ds-font-weight-medium); }
+.voice-lobby__user-actions { margin-left: auto; display: inline-flex; gap: 2px; }
+.icon-btn--danger { color: var(--ds-color-danger); }
 .voice-lobby__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--ds-space-3); }
 .voice-lobby__note { color: var(--ds-color-text-muted); font-size: var(--ds-font-size-xs); text-align: center; max-width: 26rem; }
 
