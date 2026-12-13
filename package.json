@@ -5,6 +5,7 @@
   "type": "module",
   "description": "API estilo Discord liviana: Fastify + SQLite (node:sqlite) + WebSocket. Un solo proceso, ~decenas de MB de RAM.",
   "scripts": {
+    "prestart": "node scripts/ensure-web-dist.mjs",
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "smoke": "node scripts/smoke.mjs",
