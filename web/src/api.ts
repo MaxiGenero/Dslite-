@@ -6,6 +6,8 @@ export interface User {
   username: string;
   display_name: string;
   email?: string | null; // solo viene en las respuestas del propio usuario
+  avatar_url?: string | null;
+  name_color?: string | null;
   created_at?: string;
 }
 
@@ -165,8 +167,14 @@ export const api = {
   resetPassword: (token: string, newPassword: string) =>
     request<{ ok: boolean }>("/auth/reset-password", json({ token, new_password: newPassword })),
   me: () => request<User>("/users/me"),
-  updateMe: (displayName: string) =>
-    request<User>("/users/me", { method: "PATCH", body: JSON.stringify({ display_name: displayName }) }),
+  updateMe: (displayName: string, nameColor?: string | null) =>
+    request<User>("/users/me", {
+      method: "PATCH",
+      body: JSON.stringify(nameColor === undefined ? { display_name: displayName } : { display_name: displayName, name_color: nameColor }),
+    }),
+  uploadAvatar: (dataUrl: string) =>
+    request<User>("/users/me/avatar", { method: "PATCH", body: JSON.stringify({ data_url: dataUrl }) }),
+  removeAvatar: () => request<User>("/users/me/avatar", { method: "DELETE" }),
 
   listServers: () => request<Server[]>("/servers"),
   discoverServers: (search: string) =>

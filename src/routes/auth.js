@@ -1,3 +1,5 @@
+import { readdirSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { db, q } from "../db.js";
 import { authenticate, checkPassword, hashPassword, httpError, signToken } from "../auth.js";
@@ -10,6 +12,10 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function hashToken(token) {
   return createHash("sha256").update(token).digest("hex");
+}
+
+function avatarsDir() {
+  return path.join(path.dirname(process.env.DATABASE_PATH || "data/app.db"), "avatars");
 }
 
 function publicBaseUrl(request) {
@@ -113,9 +119,56 @@ export function authRoutes(app) {
 
   app.patch("/users/me", { preHandler: authenticate }, async (request, reply) => {
     const displayName = optionalString(request.body?.display_name, "display_name", { max: 64 });
-    if (displayName === undefined) throw httpError(400, "Nada para actualizar");
+    let nameColor;
+    let hasNameColor = false;
+    if (request.body?.name_color !== undefined) {
+      hasNameColor = true;
+      if (request.body.name_color === null) {
+        nameColor = null;
+      } else if (typeof request.body.name_color === "string" && /^#[0-9a-fA-F]{6}$/.test(request.body.name_color)) {
+        nameColor = request.body.name_color.toLowerCase();
+      } else {
+        throw httpError(400, "name_color debe ser null o un color #RRGGBB");
+      }
+    }
+    if (displayName === undefined && !hasNameColor) throw httpError(400, "Nada para actualizar");
 
-    db.prepare("UPDATE users SET display_name = ? WHERE id = ?").run(displayName, request.user.id);
+    const before = q.userById.get(request.user.id);
+    db.prepare("UPDATE users SET display_name = ?, name_color = ? WHERE id = ?")
+      .run(displayName ?? before.display_name, hasNameColor ? nameColor : before.name_color, request.user.id);
+    return reply.send(presentSelfUser(q.userById.get(request.user.id)));
+  });
+
+  // Foto de perfil: llega ya recortada y achicada desde el front (data URL),
+  // se guarda como archivo en el volumen (data/avatars/<id>.<ext>).
+  app.patch("/users/me/avatar", { preHandler: authenticate, bodyLimit: 700 * 1024 }, async (request, reply) => {
+    const match = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(request.body?.data_url || "");
+    if (!match) throw httpError(400, "La foto tiene que ser una imagen PNG, JPG o WebP.");
+    const buffer = Buffer.from(match[2], "base64");
+    if (buffer.length === 0 || buffer.length > 512 * 1024) {
+      throw httpError(400, "La imagen es muy grande (máximo 512 KB ya procesada).");
+    }
+    const dir = avatarsDir();
+    mkdirSync(dir, { recursive: true });
+    for (const f of readdirSync(dir)) {
+      if (f.startsWith(`${request.user.id}.`)) rmSync(path.join(dir, f), { force: true });
+    }
+    const ext = match[1] === "jpeg" ? "jpg" : match[1];
+    const filename = `${request.user.id}.${ext}`;
+    writeFileSync(path.join(dir, filename), buffer);
+    const avatarUrl = `/avatars/${filename}?v=${Date.now()}`;
+    db.prepare("UPDATE users SET avatar_url = ? WHERE id = ?").run(avatarUrl, request.user.id);
+    return reply.send(presentSelfUser(q.userById.get(request.user.id)));
+  });
+
+  app.delete("/users/me/avatar", { preHandler: authenticate }, async (request, reply) => {
+    const dir = avatarsDir();
+    try {
+      for (const f of readdirSync(dir)) {
+        if (f.startsWith(`${request.user.id}.`)) rmSync(path.join(dir, f), { force: true });
+      }
+    } catch { /* sin carpeta todavía */ }
+    db.prepare("UPDATE users SET avatar_url = NULL WHERE id = ?").run(request.user.id);
     return reply.send(presentSelfUser(q.userById.get(request.user.id)));
   });
 }

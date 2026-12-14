@@ -36,7 +36,7 @@ export function buildApp() {
     ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg",
     ".ico": "image/x-icon", ".woff2": "font/woff2", ".map": "application/json",
   };
-  const API_RE = /^\/(auth|users|servers|channels|messages|rtc|health|ws)(\/|$)/;
+  const API_RE = /^\/(auth|users|servers|channels|messages|rtc|avatars|health|ws)(\/|$)/;
 
   app.setNotFoundHandler(async (request, reply) => {
     if (servingWeb && request.method === "GET") {
@@ -54,6 +54,22 @@ export function buildApp() {
   });
 
   app.get("/health", async () => ({ status: "ok" }));
+
+  // Fotos de perfil (archivos en data/avatars del volumen persistente).
+  const AVATAR_TYPES = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp" };
+  app.get("/avatars/:file", async (request, reply) => {
+    const file = request.params.file;
+    if (!/^\d+\.(png|jpg|jpeg|webp)$/.test(file)) {
+      return reply.code(404).send({ error: "Avatar no encontrado" });
+    }
+    const dir = path.join(path.dirname(process.env.DATABASE_PATH || "data/app.db"), "avatars");
+    const filePath = path.join(dir, file);
+    if (!existsSync(filePath)) return reply.code(404).send({ error: "Avatar no encontrado" });
+    return reply
+      .type(AVATAR_TYPES[path.extname(file)] ?? "application/octet-stream")
+      .header("cache-control", "public, max-age=86400")
+      .send(createReadStream(filePath));
+  });
 
   // Raíz informativa cuando no hay build del front: sin esto, abrir
   // http://127.0.0.1:3000/ en el navegador devuelve 404 y parece que no arrancó.

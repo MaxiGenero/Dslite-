@@ -42,6 +42,8 @@ interface DmCall {
   callId: string;
   peerUserId: number;
   peerName: string;
+  peerAvatar?: string | null;
+  peerColor?: string | null;
   phase: "ringing-out" | "ringing-in" | "connecting" | "connected";
 }
 
@@ -107,6 +109,17 @@ interface ConfirmState {
   body: string;
   action: () => Promise<void>;
 }
+
+const NAME_COLORS = [
+  { value: "#39ff39", label: "Verde neón" },
+  { value: "#38bdf8", label: "Celeste" },
+  { value: "#a78bfa", label: "Violeta" },
+  { value: "#f472b6", label: "Rosa" },
+  { value: "#fb923c", label: "Naranja" },
+  { value: "#facc15", label: "Amarillo" },
+  { value: "#f87171", label: "Rojo" },
+  { value: "#f8fafc", label: "Blanco" },
+];
 
 const ROLE_LABEL: Record<MemberRole, string> = { owner: "Propietario", admin: "Admin", member: "Miembro" };
 const ROLE_TONE: Record<MemberRole, BadgeTone> = { owner: "brand", admin: "warning", member: "neutral" };
@@ -215,6 +228,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   const [editChannelTopic, setEditChannelTopic] = useState("");
   const [profileOpen, setProfileOpen] = useState(false);
   const [profileName, setProfileName] = useState("");
+  const [profileColor, setProfileColor] = useState<string | null>(null);
   const [createServerPublic, setCreateServerPublic] = useState(false);
   const [renameServerPublic, setRenameServerPublic] = useState(false);
   const [discoverOpen, setDiscoverOpen] = useState(false);
@@ -248,6 +262,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   const screenStreamRef = useRef<MediaStream | null>(null);
   const voiceMicChainRef = useRef<{ stream: MediaStream; gain: GainNode } | null>(null);
   const dmMicChainRef = useRef<{ stream: MediaStream; gain: GainNode } | null>(null);
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => { selectedServerIdRef.current = selectedServerId; }, [selectedServerId]);
   useEffect(() => { selectedChannelIdRef.current = selectedChannelId; }, [selectedChannelId]);
@@ -705,7 +720,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     return pc;
   }
 
-  async function startDmCall(target: { id: number; display_name: string }) {
+  async function startDmCall(target: Member) {
     if (dmCallRef.current) return;
     if (joinedVoiceRef.current) {
       pushToast({ title: "Llamada directa", text: "Salí del canal de voz actual antes de hacer una llamada directa." });
@@ -723,7 +738,10 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     dmMicChainRef.current = buildMicChain(stream);
     ensureAnalyser("me-dm", dmMicChainRef.current.gain);
     const callId = `dm-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
-    updateDmCall({ callId, peerUserId: target.id, peerName: target.display_name, phase: "ringing-out" });
+    updateDmCall({
+      callId, peerUserId: target.id, peerName: target.display_name,
+      peerAvatar: target.avatar_url ?? null, peerColor: target.name_color ?? null, phase: "ringing-out",
+    });
     createDmPeer(target.id, callId, true);
     sendWs("DM_CALL", { to_user_id: target.id, call_id: callId });
   }
@@ -1127,7 +1145,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
             break;
           }
           case "DM_CALL": {
-            const d = data as { call_id: string; from_user_id: number; from_name?: string };
+            const d = data as { call_id: string; from_user_id: number; from_name?: string; from_avatar_url?: string | null; from_name_color?: string | null };
             if (dmCallRef.current) {
               sendWs("DM_HANGUP", { to_user_id: d.from_user_id, call_id: d.call_id, reason: "busy" });
               break;
@@ -1138,6 +1156,8 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
               callId: d.call_id,
               peerUserId: d.from_user_id,
               peerName: d.from_name ?? nameOf(d.from_user_id),
+              peerAvatar: d.from_avatar_url ?? null,
+              peerColor: d.from_name_color ?? null,
               phase: "ringing-in",
             });
             break;
@@ -1346,7 +1366,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     setModalLoading(true);
     setModalError(null);
     try {
-      const updated = await api.updateMe(profileName.trim());
+      const updated = await api.updateMe(profileName.trim(), profileColor);
       onUserUpdated?.(updated);
       setProfileOpen(false);
     } catch (err) {
@@ -1385,6 +1405,54 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
       pushToast({ title: "Servidor nuevo", text: `Te uniste a “${joined.name}”. ¡A explorar!`, durationMs: 6000 });
     } catch (err) {
       setModalError(err instanceof ApiError ? err.message : "No te pudiste unir a este servidor.");
+    } finally {
+      setModalLoading(false);
+    }
+  }
+
+  async function handleAvatarFile(file: File) {
+    if (!file.type.startsWith("image/")) {
+      setModalError("El archivo tiene que ser una imagen.");
+      return;
+    }
+    setModalLoading(true);
+    setModalError(null);
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const i = new Image();
+        i.onload = () => resolve(i);
+        i.onerror = () => reject(new Error("No se pudo leer la imagen"));
+        i.src = objectUrl;
+      });
+      // Recorte cuadrado centrado y achicado a 256px (el tamaño de los globos).
+      const side = Math.min(img.naturalWidth, img.naturalHeight);
+      const out = Math.min(side, 256);
+      const canvas = document.createElement("canvas");
+      canvas.width = out;
+      canvas.height = out;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Canvas no disponible");
+      ctx.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, out, out);
+      const updated = await api.uploadAvatar(canvas.toDataURL("image/jpeg", 0.85));
+      onUserUpdated?.(updated);
+      pushToast({ title: "Foto de perfil", text: "Tu foto se actualizó.", durationMs: 6000 });
+    } catch (err) {
+      setModalError(err instanceof ApiError ? err.message : "No se pudo subir la foto.");
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+      setModalLoading(false);
+    }
+  }
+
+  async function removeAvatar() {
+    setModalLoading(true);
+    setModalError(null);
+    try {
+      const updated = await api.removeAvatar();
+      onUserUpdated?.(updated);
+    } catch (err) {
+      setModalError(err instanceof ApiError ? err.message : "No se pudo quitar la foto.");
     } finally {
       setModalLoading(false);
     }
@@ -1666,8 +1734,8 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                           key={v.client_id}
                           className={`voice-users__row${speaking[v.client_id === myClientIdRef.current ? "me" : peerKey(v.user_id, v.client_id)] ? " voice-users__row--speaking" : ""}`}
                         >
-                          <Avatar name={member?.display_name ?? `Usuario ${v.user_id}`} size="sm" />
-                          <span className="voice-users__name">
+                          <Avatar name={member?.display_name ?? `Usuario ${v.user_id}`} size="sm" src={member?.avatar_url ?? undefined} />
+                          <span className="voice-users__name" style={member?.name_color ? { color: member.name_color } : undefined}>
                             {member?.display_name ?? member?.username ?? `Usuario ${v.user_id}`}
                             {isMe && (muted || deafened) && <span aria-label="Silenciado"> 🔇</span>}
                           </span>
@@ -1682,9 +1750,9 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
         </div>
 
         <div className="user-bar">
-          <Avatar name={user.display_name} size="sm" />
+          <Avatar name={user.display_name} size="sm" src={user.avatar_url ?? undefined} />
           <div className="user-bar__info">
-            <span className="user-bar__name">{user.display_name}</span>
+            <span className="user-bar__name" style={user.name_color ? { color: user.name_color } : undefined}>{user.display_name}</span>
             <span className="user-bar__handle">@{user.username}</span>
           </div>
           <button
@@ -1701,7 +1769,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
             className="icon-btn"
             title="Editar tu nombre"
             aria-label="Editar tu nombre para mostrar"
-            onClick={() => { setProfileName(user.display_name); setModalError(null); setProfileOpen(true); }}
+            onClick={() => { setProfileName(user.display_name); setProfileColor(user.name_color ?? null); setModalError(null); setProfileOpen(true); }}
           >
             ✏️
           </button>
@@ -1790,8 +1858,8 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                     key={v.client_id}
                     className={`voice-lobby__user${isSpeaking ? " voice-lobby__user--speaking" : ""}`}
                   >
-                    <Avatar name={member?.display_name ?? `Usuario ${v.user_id}`} size="md" />
-                    <span>
+                    <Avatar name={member?.display_name ?? `Usuario ${v.user_id}`} size="md" src={member?.avatar_url ?? undefined} />
+                    <span style={member?.name_color ? { color: member.name_color } : undefined}>
                       {member?.display_name ?? member?.username ?? `Usuario ${v.user_id}`}
                       {isMe ? " (vos)" : ""}
                     </span>
@@ -1940,12 +2008,12 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                         </time>
                       </span>
                     ) : (
-                      <Avatar name={m.author?.display_name ?? m.author?.username ?? "?"} size="sm" />
+                      <Avatar name={m.author?.display_name ?? m.author?.username ?? "?"} size="sm" src={m.author?.avatar_url ?? undefined} />
                     )}
                     <div className="message__body">
                       {!grouped && (
                       <header className="message__head">
-                        <span className="message__author">{m.author?.display_name ?? "Usuario eliminado"}</span>
+                        <span className="message__author" style={m.author?.name_color ? { color: m.author.name_color } : undefined}>{m.author?.display_name ?? "Usuario eliminado"}</span>
                         <time className="message__time" dateTime={m.created_at}>{formatTime(m.created_at)}</time>
                         {m.edited_at && <span className="message__edited">(editado)</span>}
                       </header>
@@ -2082,9 +2150,9 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
             })
             .map((m) => (
               <li key={m.id} className="member-row">
-                <Avatar name={m.display_name} size="sm" />
+                <Avatar name={m.display_name} size="sm" src={m.avatar_url ?? undefined} />
                 <div className="member-row__info">
-                  <span className="member-row__name">
+                  <span className="member-row__name" style={m.name_color ? { color: m.name_color } : undefined}>
                     {m.display_name}
                     {m.id === user.id && <span className="member-row__you"> (vos)</span>}
                   </span>
@@ -2171,10 +2239,10 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
       {dmCall && (
         <div className="dm-call" role="dialog" aria-label="Llamada directa">
           <span className={speaking[`dm:${dmCall.callId}`] || speaking["me-dm"] ? "dm-call__avatar dm-call__avatar--speaking" : "dm-call__avatar"}>
-            <Avatar name={dmCall.peerName} size="lg" />
+            <Avatar name={dmCall.peerName} size="lg" src={dmCall.peerAvatar ?? undefined} />
           </span>
           <div className="dm-call__info">
-            <strong>{dmCall.peerName}</strong>
+            <strong style={dmCall.peerColor ? { color: dmCall.peerColor } : undefined}>{dmCall.peerName}</strong>
             <span>
               {dmCall.phase === "ringing-out" && "Llamando…"}
               {dmCall.phase === "ringing-in" && "Te está llamando…"}
@@ -2380,12 +2448,67 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
       >
         {modalError && <Alert tone="danger">{modalError}</Alert>}
         <p className="modal-hint">Tu nombre para mostrar en servidores y mensajes. Tu usuario de acceso sigue siendo <strong>@{user.username}</strong>.</p>
+        <div className="profile-avatar-row">
+          <Avatar name={profileName || user.display_name} size="lg" src={user.avatar_url ?? undefined} />
+          <div className="profile-avatar-row__actions">
+            <Button type="button" variant="secondary" size="sm" loading={modalLoading} onClick={() => avatarInputRef.current?.click()}>
+              📷 Subir foto
+            </Button>
+            {user.avatar_url && (
+              <Button type="button" variant="ghost" size="sm" onClick={() => { void removeAvatar(); }}>
+                Quitar foto
+              </Button>
+            )}
+            <p className="modal-hint">Se recorta cuadrada y se achica a 256px.</p>
+          </div>
+          <input
+            ref={avatarInputRef}
+            type="file"
+            accept="image/*"
+            hidden
+            aria-label="Elegir foto de perfil"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = "";
+              if (f) void handleAvatarFile(f);
+            }}
+          />
+        </div>
         <Input
           label="Nombre para mostrar" requiredMark autoFocus
           value={profileName}
           onChange={(e) => setProfileName(e.target.value)}
           onKeyDown={enterSubmits(() => { void submitProfile(); })}
         />
+        <div>
+          <span className="profile-field-label">Color de tu nombre</span>
+          <div className="color-palette" role="radiogroup" aria-label="Color de tu nombre">
+            <button
+              type="button"
+              className={`color-swatch color-swatch--default${profileColor === null ? " color-swatch--selected" : ""}`}
+              title="Sin color (el del tema)"
+              aria-label="Sin color de nombre"
+              aria-checked={profileColor === null}
+              role="radio"
+              onClick={() => setProfileColor(null)}
+            />
+            {NAME_COLORS.map((c) => (
+              <button
+                key={c.value}
+                type="button"
+                className={`color-swatch${profileColor === c.value ? " color-swatch--selected" : ""}`}
+                style={{ background: c.value }}
+                title={c.label}
+                aria-label={c.label}
+                aria-checked={profileColor === c.value}
+                role="radio"
+                onClick={() => setProfileColor(c.value)}
+              >
+                {profileColor === c.value ? "✓" : ""}
+              </button>
+            ))}
+          </div>
+        </div>
         <p className="modal-hint">
           Usuario: <strong>@{user.username}</strong>
           {user.email
@@ -2423,8 +2546,8 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                   aria-pressed={inviteTargetId === m.id}
                   onClick={() => setInviteTargetId(m.id)}
                 >
-                  <Avatar name={m.display_name} size="sm" />
-                  <span>{m.display_name} <span className="invite-row__handle">@{m.username}</span></span>
+                  <Avatar name={m.display_name} size="sm" src={m.avatar_url ?? undefined} />
+                  <span style={m.name_color ? { color: m.name_color } : undefined}>{m.display_name} <span className="invite-row__handle">@{m.username}</span></span>
                   {already && <span className="invite-row__already">ya está en el canal</span>}
                 </button>
               </li>

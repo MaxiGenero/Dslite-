@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS users (
   username      TEXT    NOT NULL UNIQUE,
   display_name  TEXT    NOT NULL DEFAULT '',
   email         TEXT,
+  name_color    TEXT,
+  avatar_url    TEXT,
   password_hash TEXT    NOT NULL,
   salt          TEXT    NOT NULL,
   created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
@@ -81,6 +83,12 @@ if (!db.prepare("PRAGMA table_info(servers)").all().some((c) => c.name === "is_p
 if (!db.prepare("PRAGMA table_info(users)").all().some((c) => c.name === "email")) {
   db.exec("ALTER TABLE users ADD COLUMN email TEXT");
 }
+if (!db.prepare("PRAGMA table_info(users)").all().some((c) => c.name === "avatar_url")) {
+  db.exec("ALTER TABLE users ADD COLUMN avatar_url TEXT");
+}
+if (!db.prepare("PRAGMA table_info(users)").all().some((c) => c.name === "name_color")) {
+  db.exec("ALTER TABLE users ADD COLUMN name_color TEXT");
+}
 try {
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email) WHERE email IS NOT NULL");
 } catch (err) {
@@ -93,7 +101,7 @@ try {
 }
 
 export const q = {
-  userById: db.prepare("SELECT id, username, display_name, email, created_at FROM users WHERE id = ?"),
+  userById: db.prepare("SELECT id, username, display_name, email, avatar_url, name_color, created_at FROM users WHERE id = ?"),
   userByUsername: db.prepare("SELECT * FROM users WHERE username = ?"),
   serverById: db.prepare("SELECT * FROM servers WHERE id = ?"),
   member: db.prepare("SELECT role FROM server_members WHERE server_id = ? AND user_id = ?"),

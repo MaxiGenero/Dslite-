@@ -310,6 +310,20 @@ dbx.close();
 const expiredReset = await api("POST", "/auth/reset-password", { body: { token: token2, new_password: "otraclave456" } });
 assert(expiredReset.status === 401, "link vencido (1 h) → 401");
 
+console.log("12) Foto de perfil y color de nombre");
+const png1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+const av = await api("PATCH", "/users/me/avatar", { token: loginNew.data.token, body: { data_url: png1x1 } });
+assert(av.status === 200 && av.data.avatar_url?.startsWith("/avatars/"), "sube la foto y el usuario queda con avatar_url");
+const avRes = await fetch(BASE + av.data.avatar_url);
+assert(avRes.status === 200 && (avRes.headers.get("content-type") || "").includes("image/png"), "el avatar se sirve por /avatars/<archivo>");
+const badColor = await api("PATCH", "/users/me", { token: loginNew.data.token, body: { name_color: "rojo" } });
+assert(badColor.status === 400, "color invalido → 400");
+const colored = await api("PATCH", "/users/me", { token: loginNew.data.token, body: { name_color: "#FF8800" } });
+assert(colored.status === 200 && colored.data.name_color === "#ff8800", "guarda el color del nombre (normalizado)");
+const meColor = await api("GET", "/users/me", { token: loginNew.data.token });
+assert(meColor.data.name_color === "#ff8800" && !!meColor.data.avatar_url, "me devuelve avatar y color persistidos");
+const removeAv = await api("DELETE", "/users/me/avatar", { token: loginNew.data.token });
+assert(removeAv.status === 200 && removeAv.data.avatar_url === null, "quitar la foto deja avatar_url en null");
 
 outWs.close();
 anaWs.close();

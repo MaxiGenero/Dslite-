@@ -191,6 +191,8 @@ export class RealtimeHub {
       from_user_id: client.userId,
       from_client_id: client.clientId,
       from_name: from?.display_name || from?.username,
+      from_avatar_url: from?.avatar_url ?? null,
+      from_name_color: from?.name_color ?? null,
       server_id: serverId,
       server_name: server?.name,
       channel_id: channelId,
@@ -211,6 +213,8 @@ export class RealtimeHub {
       from_user_id: client.userId,
       from_client_id: client.clientId,
       from_name: from?.display_name || from?.username,
+      from_avatar_url: from?.avatar_url ?? null,
+      from_name_color: from?.name_color ?? null,
     });
   }
 

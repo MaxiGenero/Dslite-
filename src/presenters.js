@@ -9,7 +9,14 @@ export function presentSelfUser(row) {
 
 export function presentUser(row) {
   if (!row) return null;
-  return { id: row.id, username: row.username, display_name: row.display_name || row.username, created_at: row.created_at };
+  return {
+    id: row.id,
+    username: row.username,
+    display_name: row.display_name || row.username,
+    avatar_url: row.avatar_url ?? null,
+    name_color: row.name_color ?? null,
+    created_at: row.created_at,
+  };
 }
 
 export function presentServer(row, role = null) {

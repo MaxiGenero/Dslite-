@@ -794,6 +794,37 @@
 .invite-row__handle { color: var(--ds-color-text-muted); font-size: var(--ds-font-size-xs); }
 .invite-row__already { margin-left: auto; color: var(--ds-color-text-muted); font-size: var(--ds-font-size-xs); }
 
+/* ── Perfil: foto y color de nombre ────────────────────────────────────── */
+
+.profile-avatar-row { display: flex; align-items: center; gap: var(--ds-space-4); }
+.profile-avatar-row__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-2); }
+.profile-avatar-row__actions .modal-hint { flex-basis: 100%; margin-bottom: 0; }
+.profile-field-label {
+  display: block;
+  font-size: var(--ds-font-size-sm);
+  font-weight: var(--ds-font-weight-medium);
+  margin-bottom: var(--ds-space-2);
+}
+.color-palette { display: flex; flex-wrap: wrap; gap: var(--ds-space-2); }
+.color-swatch {
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: var(--ds-radius-full);
+  border: 2px solid rgb(0 0 0 / 0.35);
+  color: #fff;
+  font-size: var(--ds-font-size-sm);
+  font-weight: var(--ds-font-weight-bold);
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.7);
+  cursor: pointer;
+  padding: 0;
+}
+.color-swatch--selected { box-shadow: 0 0 0 2px var(--ds-color-surface), 0 0 0 4px var(--ds-color-brand-500); }
+.color-swatch--default {
+  background:
+    linear-gradient(to top right, transparent 46%, var(--ds-color-danger) 48%, var(--ds-color-danger) 54%, transparent 56%),
+    var(--ds-color-surface-active);
+}
+
 /* ── Descubrir servidores ──────────────────────────────────────────────── */
 
 .rail-server--discover { font-size: var(--ds-font-size-lg); }

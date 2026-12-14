@@ -102,7 +102,7 @@ export function serverRoutes(app, hub) {
     requireServerMember(request, id);
     const rows = db
       .prepare(
-        `SELECT u.id, u.username, u.display_name, u.created_at, m.role, m.joined_at
+        `SELECT u.id, u.username, u.display_name, u.avatar_url, u.name_color, u.created_at, m.role, m.joined_at
          FROM server_members m JOIN users u ON u.id = m.user_id
          WHERE m.server_id = ? ORDER BY m.joined_at`,
       )
