@@ -22,7 +22,6 @@ export function AuthScreen({ onAuth, theme, onToggleTheme }: AuthScreenProps) {
   const [mode, setMode] = useState<Mode>(() => (resetToken ? "reset" : "login"));
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
-  const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -62,7 +61,7 @@ export function AuthScreen({ onAuth, theme, onToggleTheme }: AuthScreenProps) {
       const res =
         mode === "login"
           ? await api.login(username.trim(), password)
-          : await api.register(username.trim(), password, displayName.trim(), email.trim());
+          : await api.register(username.trim(), password, "", email.trim());
       onAuth(res.user, res.token);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Algo salió mal, probá de nuevo.");
@@ -157,15 +156,6 @@ export function AuthScreen({ onAuth, theme, onToggleTheme }: AuthScreenProps) {
                   onChange={(e) => setUsername(e.target.value)}
                   hint={mode === "register" ? "Tu nombre dentro de la app. 3-32 caracteres: letras, números, _ . -" : undefined}
                 />
-                {mode === "register" && (
-                  <Input
-                    label="Nombre para mostrar"
-                    autoComplete="name"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="Opcional, por defecto tu usuario"
-                  />
-                )}
               </>
             )}
 
