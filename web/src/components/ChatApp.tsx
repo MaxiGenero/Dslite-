@@ -121,7 +121,7 @@ const NAME_COLORS = [
   { value: "#f8fafc", label: "Blanco" },
 ];
 
-const ROLE_LABEL: Record<MemberRole, string> = { owner: "Propietario", admin: "Admin", member: "Miembro" };
+const ROLE_LABEL: Record<MemberRole, string> = { owner: "Propietario", admin: "Administrador", member: "Usuario" };
 const ROLE_TONE: Record<MemberRole, BadgeTone> = { owner: "brand", admin: "warning", member: "neutral" };
 
 function initials(name: string): string {
@@ -188,6 +188,10 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [deafened, setDeafened] = useState(false);
   const [speaking, setSpeaking] = useState<Record<string, boolean>>({});
+  const [forcedMute, setForcedMute] = useState(false);
+  const [mutedPeers, setMutedPeers] = useState<Record<string, boolean>>({});
+  const [moveTarget, setMoveTarget] = useState<{ userId: number; name: string; fromChannelId: number } | null>(null);
+  const [moveDestId, setMoveDestId] = useState<number | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [dmCall, setDmCall] = useState<DmCall | null>(null);
   const [dmRemoteStream, setDmRemoteStream] = useState<MediaStream | null>(null);
@@ -582,6 +586,8 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     setJoinedVoiceId(null);
     setMuted(false);
     setDeafened(false);
+    setForcedMute(false);
+    setMutedPeers({});
     setSpeaking({});
     voiceMicChainRef.current = null;
     analysersRef.current.clear();
@@ -633,7 +639,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   }
 
   function toggleMute() {
-    if (deafened) return;
+    if (deafened || forcedMute) return;
     const next = !muted;
     localStreamRef.current?.getAudioTracks().forEach((track) => { track.enabled = !next; });
     setMuted(next);
@@ -1196,6 +1202,51 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
             });
             break;
           }
+          case "SERVER_MEMBER_UPDATE": {
+            const d = data as { server_id: number; user_id: number; role: MemberRole };
+            setMembers((prev) => prev.map((m) => (m.id === d.user_id ? { ...m, role: d.role } : m)));
+            if (d.user_id === user.id && d.server_id === selectedServerIdRef.current) {
+              setServers((prev) => prev.map((s) => (s.id === d.server_id ? { ...s, role: d.role } : s)));
+              pushToast({
+                title: "Tu rol cambió",
+                text: `Ahora sos ${ROLE_LABEL[d.role]} en este servidor.`,
+                durationMs: 8000,
+              });
+            }
+            break;
+          }
+          case "VOICE_MOVED": {
+            const d = data as { server_id: number; channel_id: number };
+            if (joinedVoiceRef.current?.serverId !== d.server_id) break;
+            // Me movió un admin: cierro los pares viejos; VOICE_PEERS (que sigue)
+            // inicia las conexiones con los del canal nuevo. Mi micrófono sigue.
+            stopScreenShare();
+            peersRef.current.forEach((pc) => pc.close());
+            peersRef.current.clear();
+            setRemoteStreams({});
+            setRemoteVideos({});
+            joinedVoiceRef.current = { serverId: d.server_id, channelId: d.channel_id };
+            setJoinedVoiceId(d.channel_id);
+            break;
+          }
+          case "VOICE_FORCE_MUTE": {
+            const d = data as { muted: boolean };
+            if (d.muted) {
+              localStreamRef.current?.getAudioTracks().forEach((track) => { track.enabled = false; });
+              setMuted(true);
+              setForcedMute(true);
+              pushToast({ title: "Micrófono silenciado", text: "Un administrador te silenció en este canal. Solo él puede reactivarte." });
+            } else {
+              setForcedMute(false);
+              pushToast({ title: "Micrófono desbloqueado", text: "Ya podés activar tu micrófono cuando quieras.", durationMs: 6000 });
+            }
+            break;
+          }
+          case "VOICE_MUTE_STATE": {
+            const d = data as { user_id: number; client_id: number; muted: boolean };
+            setMutedPeers((prev) => ({ ...prev, [peerKey(d.user_id, d.client_id)]: d.muted }));
+            break;
+          }
           case "VOICE_PEERS": {
             const d = data as { server_id: number; channel_id: number; peers: { user_id: number; client_id: number }[] };
             if (d.server_id !== selectedServerIdRef.current || !joinedVoiceRef.current) break;
@@ -1499,6 +1550,58 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     }
   }
 
+  async function toggleMemberRole(m: Member) {
+    if (!currentServer) return;
+    const newRole = m.role === "admin" ? "member" : "admin";
+    try {
+      const res = await api.setMemberRole(currentServer.id, m.id, newRole);
+      setMembers((prev) => prev.map((x) => (x.id === res.user_id ? { ...x, role: res.role as MemberRole } : x)));
+      pushToast({
+        title: "Rol actualizado",
+        text: `${m.display_name} ahora es ${ROLE_LABEL[res.role as MemberRole]}.`,
+        durationMs: 6000,
+      });
+    } catch (err) {
+      handleError(err);
+    }
+  }
+
+  async function toggleUserMute(targetUserId: number, muted: boolean) {
+    if (!currentServer) return;
+    try {
+      await api.setVoiceMute(currentServer.id, targetUserId, muted);
+    } catch (err) {
+      handleError(err);
+    }
+  }
+
+  function openMoveModal(v: VoiceUser) {
+    const dest = channels.find((c) => c.type === "voice" && c.id !== v.channel_id);
+    setMoveTarget({ userId: v.user_id, name: nameOf(v.user_id), fromChannelId: v.channel_id });
+    setMoveDestId(dest?.id ?? null);
+    setModalError(null);
+  }
+
+  async function submitMoveUser() {
+    if (!currentServer || !moveTarget || moveDestId === null || modalLoading) return;
+    setModalLoading(true);
+    setModalError(null);
+    try {
+      await api.moveVoiceUser(currentServer.id, moveTarget.userId, moveDestId);
+      const dest = channels.find((c) => c.id === moveDestId);
+      setMoveTarget(null);
+      pushToast({
+        title: "Usuario movido",
+        text: `${moveTarget.name} ahora está en 🔊 ${dest?.name ?? "otro canal"}.`,
+        durationMs: 6000,
+      });
+    } catch (err) {
+      setModalError(err instanceof ApiError ? err.message : "No se pudo mover al usuario.");
+    } finally {
+      setModalLoading(false);
+    }
+  }
+
   async function runConfirm() {
     if (!confirm) return;
     setConfirmLoading(true);
@@ -1761,7 +1864,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                           <Avatar name={member?.display_name ?? `Usuario ${v.user_id}`} size="sm" src={member?.avatar_url ?? undefined} />
                           <span className="voice-users__name" style={member?.name_color ? { color: member.name_color } : undefined}>
                             {member?.display_name ?? member?.username ?? `Usuario ${v.user_id}`}
-                            {isMe && (muted || deafened) && <span aria-label="Silenciado"> 🔇</span>}
+                            {(isMe ? (muted || deafened || forcedMute) : !!mutedPeers[peerKey(v.user_id, v.client_id)]) && <span aria-label="Silenciado"> 🔇</span>}
                           </span>
                         </li>
                       );
@@ -1877,6 +1980,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                   : null;
                 const linkLabel = link === "failed" || link === "disconnected" ? "sin conexión"
                   : link === "new" || link === "connecting" ? "conectando…" : null;
+                const peerMuted = !!mutedPeers[peerKey(v.user_id, v.client_id)];
                 return (
                   <li
                     key={v.client_id}
@@ -1892,12 +1996,36 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                         {linkLabel}
                       </span>
                     )}
+                    {!isMe && canManage && member && !(currentServer?.role === "admin" && member.role === "owner") && (
+                      <span className="voice-lobby__user-actions">
+                        {!(currentServer?.role === "admin" && member.role === "admin") && (
+                          <button
+                            type="button"
+                            className={`icon-btn${peerMuted ? " icon-btn--danger" : ""}`}
+                            title={peerMuted ? `Reactivar el micrófono a ${member.display_name}` : `Silenciar a ${member.display_name}`}
+                            aria-label={peerMuted ? `Reactivar el micrófono a ${member.display_name}` : `Silenciar a ${member.display_name}`}
+                            onClick={() => { void toggleUserMute(v.user_id, !peerMuted); }}
+                          >
+                            {peerMuted ? "🔇" : "🎙️"}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title={`Mover a ${member.display_name} a otro canal`}
+                          aria-label={`Mover a ${member.display_name} a otro canal`}
+                          onClick={() => openMoveModal(v)}
+                        >
+                          ➡️
+                        </button>
+                      </span>
+                    )}
                     {isMe && (
                       <span className="voice-lobby__user-actions">
                         <button
                           type="button"
                           className={`icon-btn${muted ? " icon-btn--danger" : ""}`}
-                          disabled={deafened}
+                          disabled={deafened || forcedMute}
                           title={muted ? "Activar micrófono" : "Silenciar micrófono"}
                           aria-label={muted ? "Activar micrófono" : "Silenciar micrófono"}
                           onClick={toggleMute}
@@ -1965,7 +2093,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
             <div className="voice-lobby__actions">
               {joinedVoiceId === currentChannel.id ? (
                 <>
-                  <Button type="button" variant={muted ? "danger" : "secondary"} disabled={deafened} onClick={toggleMute}>
+                  <Button type="button" variant={muted ? "danger" : "secondary"} disabled={deafened || forcedMute} onClick={toggleMute}>
                     {muted ? "🔇 Activar micrófono" : "🎙️ Silenciar"}
                   </Button>
                   <Button type="button" variant={deafened ? "danger" : "secondary"} onClick={toggleDeafen}>
@@ -2206,6 +2334,18 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                     📞
                   </button>
                 )}
+                {canManage && m.id !== user.id && m.role !== "owner" && (
+                  <button
+                    type="button"
+                    className={`icon-btn${m.role === "admin" ? " icon-btn--active" : ""}`}
+                    title={m.role === "admin" ? `Quitar administrador a ${m.display_name}` : `Hacer administrador a ${m.display_name}`}
+                    aria-label={m.role === "admin" ? `Quitar administrador a ${m.display_name}` : `Hacer administrador a ${m.display_name}`}
+                    aria-pressed={m.role === "admin"}
+                    onClick={() => { void toggleMemberRole(m); }}
+                  >
+                    {m.role === "admin" ? "🛡️" : "👑"}
+                  </button>
+                )}
                 {canManage && m.id !== user.id && (
                   <button
                     type="button"
@@ -2238,7 +2378,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
           <audio
             key={key}
             autoPlay
-            muted={deafened}
+            muted={deafened || !!mutedPeers[key]}
             data-voice-volume="true"
             ref={(el) => {
               if (el && el.srcObject !== stream) el.srcObject = stream;
@@ -2792,6 +2932,41 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
               <Button type="button" size="sm" loading={modalLoading} onClick={() => { void joinDiscovered(s); }}>
                 Unirme
               </Button>
+            </li>
+          ))}
+        </ul>
+      </Modal>
+
+      <Modal
+        open={moveTarget !== null}
+        onClose={() => setMoveTarget(null)}
+        title={`Mover a ${moveTarget?.name ?? "usuario"}`}
+        footer={
+          <>
+            <Button type="button" variant="ghost" onClick={() => setMoveTarget(null)}>Cancelar</Button>
+            <Button type="button" loading={modalLoading} disabled={moveDestId === null} onClick={() => { void submitMoveUser(); }}>
+              Mover de canal
+            </Button>
+          </>
+        }
+      >
+        {modalError && <Alert tone="danger">{modalError}</Alert>}
+        <p className="modal-hint">Elegí el canal de voz de destino. La persona mantiene su micrófono y entra directo.</p>
+        <ul className="invite-list">
+          {channels.filter((c) => c.type === "voice" && c.id !== moveTarget?.fromChannelId).length === 0 && (
+            <li className="invite-empty">No hay otro canal de voz en este servidor.</li>
+          )}
+          {channels.filter((c) => c.type === "voice" && c.id !== moveTarget?.fromChannelId).map((c) => (
+            <li key={c.id}>
+              <button
+                type="button"
+                className={`invite-row${moveDestId === c.id ? " invite-row--selected" : ""}`}
+                aria-pressed={moveDestId === c.id}
+                onClick={() => setMoveDestId(c.id)}
+              >
+                <span aria-hidden="true">🔊</span>
+                <span>{c.name}</span>
+              </button>
             </li>
           ))}
         </ul>

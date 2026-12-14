@@ -39,6 +39,7 @@ export class RealtimeHub {
           clientId: this.nextClientId++,
           serverIds: new Set(serverIdsOf(payload.sub)),
           voice: null,
+          voiceForcedMute: false,
         };
         this.clients.add(client);
 
@@ -234,6 +235,55 @@ export class RealtimeHub {
       from_user_id: client.userId,
       from_client_id: client.clientId,
     });
+  }
+
+  // Mueve a un usuario (todas sus sesiones de voz en este servidor) a otro
+  // canal de voz del mismo servidor. Devuelve cuántas sesiones se movieron.
+  moveUserVoice(serverId, toUserId, channelId) {
+    let moved = 0;
+    for (const client of [...this.clients]) {
+      if (client.userId !== toUserId || !client.voice || client.voice.serverId !== serverId) continue;
+      const prev = client.voice;
+      this.broadcast(serverId, "VOICE_STATE", {
+        user_id: client.userId, client_id: client.clientId,
+        server_id: prev.serverId, channel_id: prev.channelId, joined: false,
+      });
+      client.voice = { serverId, channelId };
+      client.voiceForcedMute = false;
+      const peers = [...this.clients]
+        .filter((c) => c !== client && c.voice?.serverId === serverId && c.voice.channelId === channelId)
+        .map((c) => ({ user_id: c.userId, client_id: c.clientId }));
+      this.send(client, "VOICE_MOVED", { server_id: serverId, channel_id: channelId });
+      this.send(client, "VOICE_PEERS", { server_id: serverId, channel_id: channelId, peers });
+      this.broadcast(serverId, "VOICE_STATE", {
+        user_id: client.userId, client_id: client.clientId,
+        server_id: serverId, channel_id: channelId, joined: true,
+      });
+      this.broadcast(serverId, "VOICE_MUTE_STATE", {
+        user_id: client.userId, client_id: client.clientId,
+        server_id: serverId, channel_id: channelId, muted: false,
+      });
+      moved++;
+    }
+    return moved;
+  }
+
+  // Silencio forzado por un admin: el servidor no puede apagar el micrófono
+  // ajeno (el audio va peer-to-peer), así que le ordena a su cliente apagar
+  // el track y a los demás que no reproduzcan su audio (VOICE_MUTE_STATE).
+  setUserForcedMute(serverId, toUserId, muted) {
+    let changed = 0;
+    for (const client of this.clients) {
+      if (client.userId !== toUserId || !client.voice || client.voice.serverId !== serverId) continue;
+      client.voiceForcedMute = muted;
+      this.send(client, "VOICE_FORCE_MUTE", { muted, server_id: serverId, channel_id: client.voice.channelId });
+      this.broadcast(serverId, "VOICE_MUTE_STATE", {
+        user_id: client.userId, client_id: client.clientId,
+        server_id: serverId, channel_id: client.voice.channelId, muted,
+      });
+      changed++;
+    }
+    return changed;
   }
 
   forwardSignal(client, data) {

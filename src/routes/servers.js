@@ -140,6 +140,65 @@ export function serverRoutes(app, hub) {
     return reply.code(204).send();
   });
 
+  // Cambiar el rol de un miembro (owner/admin; el del propietario no se toca).
+  app.patch("/servers/:id/members/:userId/role", { preHandler: authenticate }, async (request, reply) => {
+    const id = parseId(request.params.id, "server id");
+    const userId = parseId(request.params.userId, "user id");
+    requireServerAdmin(request, id);
+    const targetRole = memberRole(id, userId);
+    if (!targetRole) throw httpError(404, "El usuario no es miembro");
+    if (targetRole === "owner") throw httpError(403, "No se puede cambiar el rol del propietario");
+    if (request.user.id === userId) throw httpError(403, "No podés cambiar tu propio rol");
+    const newRole = request.body?.role;
+    if (newRole !== "admin" && newRole !== "member") {
+      throw httpError(400, "role debe ser 'admin' o 'member'");
+    }
+    db.prepare("UPDATE server_members SET role = ? WHERE server_id = ? AND user_id = ?").run(newRole, id, userId);
+    hub.broadcast(id, "SERVER_MEMBER_UPDATE", { server_id: id, user_id: userId, role: newRole });
+    return reply.send({ server_id: id, user_id: userId, role: newRole });
+  });
+
+  // Mover a un usuario de canal de voz (owner/admin; al propietario solo el owner).
+  app.post("/servers/:id/members/:userId/move-voice", { preHandler: authenticate }, async (request, reply) => {
+    const id = parseId(request.params.id, "server id");
+    const userId = parseId(request.params.userId, "user id");
+    const actorRole = requireServerAdmin(request, id);
+    const targetRole = memberRole(id, userId);
+    if (!targetRole) throw httpError(404, "El usuario no es miembro");
+    if (targetRole === "owner" && actorRole !== "owner") {
+      throw httpError(403, "Solo el propietario puede mover a otro propietario");
+    }
+    const channelId = parseId(request.body?.channel_id, "channel_id");
+    const channel = q.channelById.get(channelId);
+    if (!channel || channel.type !== "voice" || channel.server_id !== id) {
+      throw httpError(400, "El destino tiene que ser un canal de voz de este servidor");
+    }
+    if (!hub.moveUserVoice(id, userId, channelId)) {
+      throw httpError(409, "El usuario no está en un canal de voz");
+    }
+    return reply.send({ ok: true });
+  });
+
+  // Silenciar/reactivar el micrófono de un usuario en voz (owner/admin;
+  // un admin no puede silenciar a otro admin ni al propietario).
+  app.post("/servers/:id/members/:userId/voice-mute", { preHandler: authenticate }, async (request, reply) => {
+    const id = parseId(request.params.id, "server id");
+    const userId = parseId(request.params.userId, "user id");
+    const actorRole = requireServerAdmin(request, id);
+    const targetRole = memberRole(id, userId);
+    if (!targetRole) throw httpError(404, "El usuario no es miembro");
+    if (targetRole === "owner") throw httpError(403, "No se puede silenciar al propietario");
+    if (actorRole === "admin" && targetRole === "admin") {
+      throw httpError(403, "Un administrador no puede silenciar a otro administrador");
+    }
+    if (typeof request.body?.muted !== "boolean") throw httpError(400, "muted debe ser boolean");
+    const muted = request.body.muted;
+    if (!hub.setUserForcedMute(id, userId, muted)) {
+      throw httpError(409, "El usuario no está en un canal de voz");
+    }
+    return reply.send({ ok: true, muted });
+  });
+
   app.get("/servers/:id/members", { preHandler: authenticate }, async (request) => {
     const id = parseId(request.params.id, "server id");
     requireServerMember(request, id);

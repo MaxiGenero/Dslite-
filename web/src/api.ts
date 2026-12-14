@@ -211,6 +211,15 @@ export const api = {
     ),
   removeMember: (serverId: number, userId: number) =>
     request<void>(`/servers/${serverId}/members/${userId}`, { method: "DELETE" }),
+  setMemberRole: (serverId: number, userId: number, role: "admin" | "member") =>
+    request<{ server_id: number; user_id: number; role: string }>(
+      `/servers/${serverId}/members/${userId}/role`,
+      { method: "PATCH", body: JSON.stringify({ role }) },
+    ),
+  moveVoiceUser: (serverId: number, userId: number, channelId: number) =>
+    request<{ ok: boolean }>(`/servers/${serverId}/members/${userId}/move-voice`, json({ channel_id: channelId })),
+  setVoiceMute: (serverId: number, userId: number, muted: boolean) =>
+    request<{ ok: boolean; muted: boolean }>(`/servers/${serverId}/members/${userId}/voice-mute`, json({ muted })),
 
   listMessages: (channelId: number, before?: number) =>
     request<Message[]>(`/channels/${channelId}/messages?limit=50${before ? `&before=${before}` : ""}`),

@@ -345,6 +345,76 @@ assert(delSrv.status === 204, "el owner borra el servidor → 204");
 const listAfterDel = await api("GET", "/servers", { token: loginNew.data.token });
 assert(!listAfterDel.data.some((s) => s.id === iconSrv.data.id), "el servidor borrado ya no aparece en la lista");
 
+console.log("14) Permisos por servidor: roles, mover de voz y silencio forzado");
+const ownU = await api("POST", "/auth/register", { body: { username: `permowner_${suffix}`, email: `permowner_${suffix}@test.local`, password: "password123" } });
+const admU = await api("POST", "/auth/register", { body: { username: `permadmin_${suffix}`, email: `permadmin_${suffix}@test.local`, password: "password123" } });
+const usrU = await api("POST", "/auth/register", { body: { username: `permuser_${suffix}`, email: `permuser_${suffix}@test.local`, password: "password123" } });
+const srv14 = await api("POST", "/servers", { token: ownU.data.token, body: { name: `Permisos ${suffix}` } });
+await api("POST", `/servers/${srv14.data.id}/members`, { token: ownU.data.token, body: { username: admU.data.user.username } });
+await api("POST", `/servers/${srv14.data.id}/members`, { token: ownU.data.token, body: { username: usrU.data.user.username } });
+const vch1 = await api("POST", `/servers/${srv14.data.id}/channels`, { token: ownU.data.token, body: { name: "Sala Uno", type: "voice" } });
+const vch2 = await api("POST", `/servers/${srv14.data.id}/channels`, { token: ownU.data.token, body: { name: "Sala Dos", type: "voice" } });
+
+const promoteFail = await api("PATCH", `/servers/${srv14.data.id}/members/${usrU.data.user.id}/role`, { token: usrU.data.token, body: { role: "admin" } });
+assert(promoteFail.status === 403, "un usuario comun no puede designar administradores → 403");
+const promote = await api("PATCH", `/servers/${srv14.data.id}/members/${admU.data.user.id}/role`, { token: ownU.data.token, body: { role: "admin" } });
+assert(promote.status === 200 && promote.data.role === "admin", "el propietario designa administrador");
+const badRole = await api("PATCH", `/servers/${srv14.data.id}/members/${usrU.data.user.id}/role`, { token: ownU.data.token, body: { role: "superadmin" } });
+assert(badRole.status === 400, "rol invalido → 400");
+const demoteOwner = await api("PATCH", `/servers/${srv14.data.id}/members/${ownU.data.user.id}/role`, { token: ownU.data.token, body: { role: "member" } });
+assert(demoteOwner.status === 403, "no se puede cambiar el rol del propietario → 403");
+const admPromotes = await api("PATCH", `/servers/${srv14.data.id}/members/${usrU.data.user.id}/role`, { token: admU.data.token, body: { role: "admin" } });
+assert(admPromotes.status === 200 && admPromotes.data.role === "admin", "un administrador tambien puede designar administradores");
+const admMuteAdmin = await api("POST", `/servers/${srv14.data.id}/members/${usrU.data.user.id}/voice-mute`, { token: admU.data.token, body: { muted: true } });
+assert(admMuteAdmin.status === 403, "un administrador no puede silenciar a otro administrador → 403");
+
+const own14Events = [];
+const ownWs14 = new WebSocket(`ws://127.0.0.1:3000/ws?token=${ownU.data.token}`);
+ownWs14.on("message", (raw) => own14Events.push(JSON.parse(raw.toString())));
+await new Promise((resolve, reject) => { ownWs14.on("open", resolve); ownWs14.on("error", reject); });
+const usr14Events = [];
+const usrWs14 = new WebSocket(`ws://127.0.0.1:3000/ws?token=${usrU.data.token}`);
+usrWs14.on("message", (raw) => usr14Events.push(JSON.parse(raw.toString())));
+await new Promise((resolve, reject) => { usrWs14.on("open", resolve); usrWs14.on("error", reject); });
+await new Promise((r) => setTimeout(r, 250));
+for (const sock of [ownWs14, usrWs14]) {
+  sock.send(JSON.stringify({ type: "VOICE_JOIN", data: { server_id: srv14.data.id, channel_id: vch1.data.id } }));
+}
+await new Promise((r) => setTimeout(r, 350));
+
+const moveRes = await api("POST", `/servers/${srv14.data.id}/members/${usrU.data.user.id}/move-voice`, { token: ownU.data.token, body: { channel_id: vch2.data.id } });
+assert(moveRes.status === 200, "el propietario mueve al usuario a otro canal de voz");
+await new Promise((r) => setTimeout(r, 350));
+assert(
+  usr14Events.some((e) => e.type === "VOICE_MOVED" && e.data.channel_id === vch2.data.id),
+  "el usuario movido recibe VOICE_MOVED al canal nuevo",
+);
+assert(
+  own14Events.some((e) => e.type === "VOICE_STATE" && e.data.user_id === usrU.data.user.id && !e.data.joined && e.data.channel_id === vch1.data.id),
+  "el resto ve que el usuario salio del canal anterior",
+);
+
+const muteRes = await api("POST", `/servers/${srv14.data.id}/members/${usrU.data.user.id}/voice-mute`, { token: ownU.data.token, body: { muted: true } });
+assert(muteRes.status === 200 && muteRes.data.muted === true, "el propietario lo silencia por la fuerza");
+await new Promise((r) => setTimeout(r, 300));
+assert(
+  usr14Events.some((e) => e.type === "VOICE_FORCE_MUTE" && e.data.muted === true),
+  "el usuario recibe la orden de silenciarse",
+);
+assert(
+  own14Events.some((e) => e.type === "VOICE_MUTE_STATE" && e.data.user_id === usrU.data.user.id && e.data.muted === true),
+  "el canal se entera del silencio (VOICE_MUTE_STATE)",
+);
+const unmuteRes = await api("POST", `/servers/${srv14.data.id}/members/${usrU.data.user.id}/voice-mute`, { token: ownU.data.token, body: { muted: false } });
+assert(unmuteRes.status === 200 && unmuteRes.data.muted === false, "el propietario lo reactiva");
+await new Promise((r) => setTimeout(r, 300));
+assert(
+  usr14Events.some((e) => e.type === "VOICE_FORCE_MUTE" && e.data.muted === false),
+  "el usuario puede volver a hablar",
+);
+ownWs14.close();
+usrWs14.close();
+
 outWs.close();
 anaWs.close();
 ws.close();

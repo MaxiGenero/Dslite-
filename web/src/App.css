@@ -436,6 +436,7 @@
 .voice-lobby__link--pending { color: var(--ds-color-text-muted); }
 .voice-lobby__link--bad { color: var(--ds-color-danger); }
 .icon-btn--danger { color: var(--ds-color-danger); }
+.icon-btn--active { color: var(--ds-color-brand-500); }
 .voice-lobby__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--ds-space-3); }
 .voice-lobby__note { color: var(--ds-color-text-muted); font-size: var(--ds-font-size-xs); text-align: center; max-width: 26rem; }
 
