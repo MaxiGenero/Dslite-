@@ -137,7 +137,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     res = await fetch(`${apiBase()}${path}`, {
       ...init,
       headers: {
-        "content-type": "application/json",
+        // Sin body (DELETE/GET) no se manda content-type: Fastify rechaza
+        // "Body cannot be empty when content-type is set to 'application/json'".
+        ...(init?.body ? { "content-type": "application/json" } : {}),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
         ...init?.headers,
       },
