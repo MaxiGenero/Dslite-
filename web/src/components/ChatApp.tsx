@@ -1907,7 +1907,10 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                       autoPlay muted playsInline
                       ref={(el) => { if (el && el.srcObject !== screenStream) el.srcObject = screenStream; }}
                     />
-                    <span>🖥️ Tu pantalla (vos)</span>
+                    <span className="voice-video-tile__label">
+                      <Avatar name={user.display_name} size="sm" src={user.avatar_url ?? undefined} />
+                      <span style={user.name_color ? { color: user.name_color } : undefined}>Tu pantalla (vos)</span>
+                    </span>
                   </button>
                 )}
                 {Object.entries(remoteVideos).map(([key, stream]) => (
@@ -1920,7 +1923,16 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                       autoPlay playsInline
                       ref={(el) => { if (el && el.srcObject !== stream) el.srcObject = stream; }}
                     />
-                    <span>🖥️ {nameOf(Number(key.split(":")[0]))}</span>
+                    <span className="voice-video-tile__label">
+                      <Avatar
+                        name={nameOf(Number(key.split(":")[0]))}
+                        size="sm"
+                        src={members.find((m) => m.id === Number(key.split(":")[0]))?.avatar_url ?? undefined}
+                      />
+                      <span style={members.find((m) => m.id === Number(key.split(":")[0]))?.name_color ? { color: members.find((m) => m.id === Number(key.split(":")[0]))!.name_color! } : undefined}>
+                        {nameOf(Number(key.split(":")[0]))}
+                      </span>
+                    </span>
                   </button>
                 ))}
               </div>

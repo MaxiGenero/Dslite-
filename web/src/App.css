@@ -879,15 +879,18 @@
   aspect-ratio: 16 / 9;
   background: #000;
 }
-.voice-video-tile span {
+.voice-video-tile__label {
   position: absolute;
   left: var(--ds-space-2);
   bottom: var(--ds-space-2);
-  padding: 2px var(--ds-space-2);
+  padding: 2px var(--ds-space-2) 2px 2px;
   border-radius: var(--ds-radius-full);
   background: rgb(0 0 0 / 0.65);
   color: #fff;
   font-size: var(--ds-font-size-xs);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .voice-watch-video {
   display: block;
