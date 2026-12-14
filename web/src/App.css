@@ -947,13 +947,13 @@
 }
 [data-theme="winamp"] .message__content { color: var(--ds-color-text-primary); }
 
-/* Fila activa estilo playlist de Winamp: azul con texto blanco */
+/* Fila activa: gris metálico hundido (sin azul) */
 [data-theme="winamp"] .channel-row--active {
-  background: linear-gradient(180deg, #0000c8, #00009a);
-  color: #ffffff;
-  box-shadow: inset 0 0 0 1px #00005a;
+  background: linear-gradient(180deg, #5c5c5c, #484848);
+  color: var(--ds-color-text-primary);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18), inset 0 -1px 0 rgb(0 0 0 / 0.5);
 }
-[data-theme="winamp"] .channel-row--active .channel-name { color: #ffffff; text-shadow: 0 1px 2px rgb(0 0 0 / 0.6); }
+[data-theme="winamp"] .channel-row--active .channel-name { color: var(--ds-color-text-primary); }
 
 /* Riel: servidor activo hundido y verde */
 [data-theme="winamp"] .rail-server--active {
@@ -993,7 +993,7 @@
   border: 2px outset #9a9a9a;
   border-radius: 0;
 }
-[data-theme="winamp"] ::selection { background: #0000c8; color: #fff; }
+[data-theme="winamp"] ::selection { background: #5c5c5c; color: #fff; }
 
 /* ── Configuración de sonido ───────────────────────────────────────────── */
 
