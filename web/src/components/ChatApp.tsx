@@ -182,6 +182,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   const [joiningVoice, setJoiningVoice] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
+  const [remoteScreenAudio, setRemoteScreenAudio] = useState<Record<string, MediaStream>>({});
   const [unread, setUnread] = useState<Record<number, number>>({});
   const [channelServer, setChannelServer] = useState<Record<number, number>>({});
   const [typingUsers, setTypingUsers] = useState<TypingUser[]>([]);
@@ -264,6 +265,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   const pendingDmOfferRef = useRef<unknown>(null);
   const pendingDmIceRef = useRef<unknown[]>([]);
   const screenStreamRef = useRef<MediaStream | null>(null);
+  const micAudioSeenRef = useRef<Set<string>>(new Set());
   const voiceMicChainRef = useRef<{ stream: MediaStream; gain: GainNode } | null>(null);
   const dmMicChainRef = useRef<{ stream: MediaStream; gain: GainNode } | null>(null);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
@@ -423,6 +425,8 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     negotiationRef.current.clear();
     setRemoteStreams({});
     setRemoteVideos({});
+    setRemoteScreenAudio({});
+    micAudioSeenRef.current.clear();
     setPeerStatus({});
     setWatchingKey((prev) => (prev === "me" ? prev : null));
   }
@@ -452,6 +456,13 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
       delete next[key];
       return next;
     });
+    setRemoteScreenAudio((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    micAudioSeenRef.current.delete(key);
     setWatchingKey((prev) => (prev === key ? null : prev));
   }
 
@@ -528,8 +539,25 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
         };
         return;
       }
-      ensureAnalyser(key, remote);
-      setRemoteStreams((prev) => ({ ...prev, [key]: remote }));
+      // Primer stream de audio de este par = su micrófono. El segundo (si
+      // aparece) es el audio de la pantalla compartida: va en su propio mapa
+      // para no pisarle el micrófono al primero.
+      if (!micAudioSeenRef.current.has(key)) {
+        micAudioSeenRef.current.add(key);
+        e.track.onended = () => { micAudioSeenRef.current.delete(key); };
+        ensureAnalyser(key, remote);
+        setRemoteStreams((prev) => ({ ...prev, [key]: remote }));
+      } else {
+        setRemoteScreenAudio((prev) => ({ ...prev, [key]: remote }));
+        e.track.onended = () => {
+          setRemoteScreenAudio((prev) => {
+            if (prev[key] !== remote) return prev;
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
+        };
+      }
     };
 
     const stream = voiceMicChainRef.current?.stream ?? localStreamRef.current;
@@ -906,7 +934,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     }
     if (!joinedVoiceRef.current) return;
     try {
-      const display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      const display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
       screenStreamRef.current = display;
       setScreenStream(display);
       display.getVideoTracks().forEach((track) => {
@@ -1225,6 +1253,8 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
             peersRef.current.clear();
             setRemoteStreams({});
             setRemoteVideos({});
+            setRemoteScreenAudio({});
+            micAudioSeenRef.current.clear();
             joinedVoiceRef.current = { serverId: d.server_id, channelId: d.channel_id };
             setJoinedVoiceId(d.channel_id);
             break;
@@ -2126,6 +2156,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
             <p className="voice-lobby__note">
               Audio peer-to-peer (WebRTC) entre los conectados. El navegador va a pedir permiso de micrófono.
               Tip: doble click en el canal de la lista también te une directo.
+              Compartiendo una <strong>pestaña</strong>, su audio también se escucha; pantalla/ventana no traen audio del sistema.
             </p>
           </div>
         ) : currentChannel ? (
@@ -2379,6 +2410,19 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
             key={key}
             autoPlay
             muted={deafened || !!mutedPeers[key]}
+            data-voice-volume="true"
+            ref={(el) => {
+              if (el && el.srcObject !== stream) el.srcObject = stream;
+              applyAudioOutput(el);
+            }}
+          />
+        ))}
+        {/* Audio de las pantallas compartidas (stream aparte del micrófono) */}
+        {Object.entries(remoteScreenAudio).map(([key, stream]) => (
+          <audio
+            key={`screen-${key}`}
+            autoPlay
+            muted={deafened}
             data-voice-volume="true"
             ref={(el) => {
               if (el && el.srcObject !== stream) el.srcObject = stream;
