@@ -94,7 +94,7 @@ export function AuthScreen({ onAuth, theme, onToggleTheme }: AuthScreenProps) {
 
       <div className="auth-box">
         <div className="auth-brand">
-          <span className="auth-logo" aria-hidden="true">💬</span>
+          <span className="auth-logo" aria-hidden="true"><img src="/logo.png" alt="" /></span>
           <h1>DSlite</h1>
           <p>{subtitle}</p>
         </div>

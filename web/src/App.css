@@ -101,9 +101,11 @@
   height: 3.5rem;
   margin: 0 auto;
   border-radius: var(--ds-radius-xl);
-  background: var(--ds-color-brand-500);
-  box-shadow: var(--ds-shadow-md);
+  overflow: hidden;
 }
+.auth-logo img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.rail-logo img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.rail-logo { overflow: hidden; padding: 0; }
 
 .auth-mode-toggle {
   display: grid;

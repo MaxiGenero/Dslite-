@@ -1533,7 +1533,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     <div className="app-shell">
       {/* ── Riel de servidores ─────────────────────────────────────────── */}
       <nav className="server-rail" aria-label="Mis servidores">
-        <div className="rail-logo" title="DSlite" aria-hidden="true">💬</div>
+        <div className="rail-logo" title="DSlite" aria-hidden="true"><img src="/logo.png" alt="" /></div>
         {servers.map((s) => {
           const unreadCount = Object.entries(unread).reduce(
             (sum, [cid, n]) => (channelServer[Number(cid)] === s.id ? sum + n : sum), 0,
