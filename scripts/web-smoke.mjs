@@ -35,7 +35,7 @@ try {
 
   console.log("2) Registro + servidor + canal, todo por el origen del front");
   const reg = await api("POST", "/auth/register", {
-    body: { username: `front_${suffix}`, password: "password123", display_name: "Front Tester" },
+    body: { username: `front_${suffix}`, email: `front_${suffix}@test.local`, password: "password123", display_name: "Front Tester" },
   });
   assert(reg.status === 201 && reg.data.token, "registro por el proxy del front");
   const token = reg.data.token;

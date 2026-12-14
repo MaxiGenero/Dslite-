@@ -88,21 +88,6 @@
 }
 .auth-submit { width: 100%; margin-top: var(--ds-space-2); }
 
-.recovery-code-display {
-  font-family: var(--ds-font-mono);
-  font-size: var(--ds-font-size-xl);
-  font-weight: var(--ds-font-weight-bold);
-  letter-spacing: 0.08em;
-  text-align: center;
-  color: var(--ds-color-text-brand);
-  background: var(--ds-color-bg-subtle);
-  border: var(--ds-border-width) dashed var(--ds-color-border-strong);
-  border-radius: var(--ds-radius-md);
-  padding: var(--ds-space-3);
-  margin-bottom: var(--ds-space-3);
-  word-break: break-all;
-}
-
 .auth-footnote {
   text-align: center;
   color: var(--ds-color-text-muted);

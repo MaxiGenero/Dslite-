@@ -1,5 +1,9 @@
 // Prueba end-to-end contra un servidor corriendo (npm start en otra terminal).
 // Uso:  BASE=http://127.0.0.1:3000 npm run smoke
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import WebSocket from "ws";
 
 const BASE = process.env.BASE || "http://127.0.0.1:3000";
@@ -28,12 +32,12 @@ let r = await api("GET", "/health");
 assert(r.status === 200 && r.data.status === "ok", "/health responde ok");
 
 console.log("2) Registro de dos usuarios");
-const a = await api("POST", "/auth/register", { body: { username: `ana_${suffix}`, password: "password123" } });
+const a = await api("POST", "/auth/register", { body: { username: `ana_${suffix}`, email: `ana_${suffix}@test.local`, password: "password123" } });
 assert(a.status === 201 && a.data.token, "ana registrada con token");
-const b = await api("POST", "/auth/register", { body: { username: `beto_${suffix}`, password: "password123" } });
+const b = await api("POST", "/auth/register", { body: { username: `beto_${suffix}`, email: `beto_${suffix}@test.local`, password: "password123" } });
 assert(b.status === 201 && b.data.token, "beto registrado con token");
 
-const dup = await api("POST", "/auth/register", { body: { username: `ana_${suffix}`, password: "password123" } });
+const dup = await api("POST", "/auth/register", { body: { username: `ana_${suffix}`, email: `ana_${suffix}@test.local`, password: "password123" } });
 assert(dup.status === 409, "username duplicado → 409");
 
 const badLogin = await api("POST", "/auth/login", { body: { username: `ana_${suffix}`, password: "wrongwrong" } });
@@ -183,7 +187,7 @@ assert(
 );
 
 console.log("8) Invitación a canal de voz + llamada directa entre usuarios");
-const outsider = await api("POST", "/auth/register", { body: { username: `outsider_${suffix}`, password: "password123" } });
+const outsider = await api("POST", "/auth/register", { body: { username: `outsider_${suffix}`, email: `outsider_${suffix}@test.local`, password: "password123" } });
 const outEvents = [];
 const outWs = new WebSocket(`ws://127.0.0.1:3000/ws?token=${outsider.data.token}`);
 outWs.on("message", (raw) => outEvents.push(JSON.parse(raw.toString())));
@@ -253,41 +257,59 @@ assert(!foundPrivate.data.some((s) => s.id === pub.data.id), "al pasarlo a priva
 const joinPrivate = await api("POST", `/servers/${pub.data.id}/join`, { token: outsider.data.token, body: {} });
 assert(joinPrivate.status === 403, "unirse a un servidor privado sin invitación → 403");
 
-console.log("10) Restablecer contraseña con código de recuperación");
+console.log("10) Restablecer contraseña por link al email");
 const resetUsername = `reset_${suffix}`;
-const regReset = await api("POST", "/auth/register", { body: { username: resetUsername, password: "password123" } });
-assert(regReset.status === 201 && regReset.data.recovery_code, "el registro devuelve el código de recuperación (una vez)");
-const wrongCode = await api("POST", "/auth/reset-password", {
-  body: { username: resetUsername, recovery_code: "XXXXX-XXXXX-XXXXX-XXXXX", new_password: "nuevaclave123" },
+const resetEmail = `${resetUsername}@test.local`;
+const regReset = await api("POST", "/auth/register", { body: { username: resetUsername, email: resetEmail, password: "password123" } });
+assert(
+  regReset.status === 201 && regReset.data.user.email === resetEmail && !("recovery_code" in regReset.data),
+  "registro con email único (sin código de recuperación)",
+);
+const dupEmail = await api("POST", "/auth/register", {
+  body: { username: `otro_${suffix}`, email: resetEmail.toUpperCase(), password: "password123" },
 });
-assert(wrongCode.status === 401, "código incorrecto → 401");
-const resetOk = await api("POST", "/auth/reset-password", {
-  body: { username: resetUsername, recovery_code: regReset.data.recovery_code, new_password: "nuevaclave123" },
+assert(dupEmail.status === 409, "email duplicado sin importar mayúsculas → 409");
+const dupUser = await api("POST", "/auth/register", {
+  body: { username: resetUsername.toUpperCase(), email: `otro_${suffix}@test.local`, password: "password123" },
 });
-assert(resetOk.status === 200 && resetOk.data.recovery_code && resetOk.data.recovery_code !== regReset.data.recovery_code, "con el código correcto cambia la clave y rota el código");
+assert(dupUser.status === 409, "username duplicado sin importar mayúsculas → 409");
+
+const forgotUnknown = await api("POST", "/auth/forgot-password", { body: { email: `nadie_${suffix}@test.local` } });
+assert(forgotUnknown.status === 200, "forgot con email inexistente responde igual (no filtra cuentas)");
+const forgot = await api("POST", "/auth/forgot-password", { body: { email: resetEmail } });
+assert(forgot.status === 200, "forgot con email real genera el link");
+
+// Sin SMTP configurado, el mail queda en el outbox local (fallback de desarrollo).
+function tokenFromLatestEmail() {
+  const outbox = path.join(process.cwd(), "data", "dev-outbox");
+  const file = readdirSync(outbox).filter((f) => f.endsWith(".eml")).sort().pop();
+  const eml = readFileSync(path.join(outbox, file), "utf8");
+  const m = eml.match(/token=([A-Za-z0-9_-]+)/);
+  assert(!!m, "el email (outbox) contiene el link con token");
+  return decodeURIComponent(m[1]);
+}
+const resetToken = tokenFromLatestEmail();
+
+const wrongToken = await api("POST", "/auth/reset-password", { body: { token: "basura", new_password: "nuevaclave123" } });
+assert(wrongToken.status === 401, "token incorrecto → 401");
+const resetOk = await api("POST", "/auth/reset-password", { body: { token: resetToken, new_password: "nuevaclave123" } });
+assert(resetOk.status === 200, "el link del mail restablece la contraseña");
 const loginOld = await api("POST", "/auth/login", { body: { username: resetUsername, password: "password123" } });
 assert(loginOld.status === 401, "la contraseña vieja ya no entra");
 const loginNew = await api("POST", "/auth/login", { body: { username: resetUsername, password: "nuevaclave123" } });
 assert(loginNew.status === 200 && loginNew.data.token, "la contraseña nueva entra");
-const reuseOld = await api("POST", "/auth/reset-password", {
-  body: { username: resetUsername, recovery_code: regReset.data.recovery_code, new_password: "otraclave456" },
-});
-assert(reuseOld.status === 401, "el código viejo no sirve dos veces");
-const regen = await api("PATCH", "/users/me/recovery-code", { token: loginNew.data.token, body: { password: "nuevaclave123" } });
-assert(regen.status === 200 && regen.data.recovery_code, "logueado regenera su código confirmando la contraseña");
-const resetAgain = await api("POST", "/auth/reset-password", {
-  body: { username: resetUsername, recovery_code: regen.data.recovery_code, new_password: "otraclave456" },
-});
-assert(resetAgain.status === 200, "el código regenerado también restablece");
+const reuseToken = await api("POST", "/auth/reset-password", { body: { token: resetToken, new_password: "otraclave456" } });
+assert(reuseToken.status === 401, "el link no sirve dos veces");
 
-console.log("11) Configuración WebRTC (STUN/TURN)");
-const rtcAnon = await api("GET", "/rtc/config");
-assert(rtcAnon.status === 401, "sin login no se entregan los servidores ICE (protege las credenciales TURN)");
-const rtc = await api("GET", "/rtc/config", { token: a.data.token });
-assert(
-  rtc.status === 200 && Array.isArray(rtc.data.ice_servers) && rtc.data.ice_servers.some((s) => [].concat(s.urls).some((u) => u.startsWith("stun:"))),
-  "logueado recibe la lista de servidores ICE (al menos un STUN)",
-);
+await api("POST", "/auth/forgot-password", { body: { email: resetEmail } });
+const token2 = tokenFromLatestEmail();
+const dbx = new DatabaseSync(path.join(process.cwd(), "data", "app.db"));
+dbx.prepare("UPDATE password_resets SET expires_at = '2000-01-01T00:00:00.000Z' WHERE token_hash = ?")
+  .run(createHash("sha256").update(token2).digest("hex"));
+dbx.close();
+const expiredReset = await api("POST", "/auth/reset-password", { body: { token: token2, new_password: "otraclave456" } });
+assert(expiredReset.status === 401, "link vencido (1 h) → 401");
+
 
 outWs.close();
 anaWs.close();

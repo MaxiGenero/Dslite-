@@ -72,6 +72,31 @@ propio, construye la imagen y levanta `docker-compose.yml` (puerto host 80 →
   permanentes: cada usuario que ingresa encuentra sus servidores tal cual
   los dejó la última vez.
 
+## Email para restablecer contraseñas (SMTP)
+
+El registro pide email único y el reset se hace con un **link al mail**
+(token de un uso, 1 hora). Sin SMTP configurado, el link queda en el outbox
+del servidor (`data/dev-outbox/`) y **no le llega a nadie**: hay que cargar
+un SMTP real como variables del servicio (en Fly: `fly secrets set ...`).
+
+Opción simple y gratuita — **Gmail con contraseña de aplicación**:
+1. En tu cuenta de Google activá la verificación en 2 pasos y creá una
+   *contraseña de aplicación* para correo (myaccount.google.com → Seguridad).
+2. Cargá en el servidor (Render/Fly/VM):
+   ```
+   SMTP_HOST=smtp.gmail.com
+   SMTP_PORT=587
+   SMTP_SECURE=false
+   SMTP_USER=tu@gmail.com
+   SMTP_PASS=<contraseña de aplicación>
+   MAIL_FROM=DSlite <tu@gmail.com>
+   APP_PUBLIC_URL=https://tu-url-publica
+   ```
+Alternativas: Resend (`smtp.resend.com:465`, usuario `resend`, contraseña =
+API key; para enviar a otros hace falta verificar un dominio) o Brevo
+(`smtp-relay.brevo.com:587`). Límite del modo sin configurar: los links
+solo quedan en el outbox local del servidor.
+
 ## Variables de entorno
 
 | Variable | Default | Nota |
@@ -81,6 +106,8 @@ propio, construye la imagen y levanta `docker-compose.yml` (puerto host 80 →
 | `DATABASE_PATH` | `data/app.db` | Montá un volumen ahí si querés persistencia. |
 | `JWT_SECRET` | secreto de desarrollo | **Cambiar siempre en producción.** |
 | `WEB_DIST` | `web/dist` | Dónde está el front compilado. |
+| `APP_PUBLIC_URL` | (origen del request) | URL pública para el link de reset que va por mail. |
+| `SMTP_HOST/PORT/USER/PASS`, `MAIL_FROM` | — | SMTP para enviar el link de reset (sección anterior). |
 | `CLOUDFLARE_TURN_KEY_ID` | — | TURN de Cloudflare (opción A, abajo). **Sin un TURN la voz falla entre muchas redes.** |
 | `CLOUDFLARE_TURN_API_TOKEN` | — | Token de esa misma TURN key. |
 | `TURN_URLS` | — | TURN con usuario fijo (opción B), separados por coma. |

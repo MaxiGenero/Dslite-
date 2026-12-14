@@ -17,12 +17,21 @@ CREATE TABLE IF NOT EXISTS users (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   username      TEXT    NOT NULL UNIQUE,
   display_name  TEXT    NOT NULL DEFAULT '',
+  email         TEXT,
   password_hash TEXT    NOT NULL,
   salt          TEXT    NOT NULL,
-  recovery_hash TEXT,
-  recovery_salt TEXT,
   created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS password_resets (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used_at    TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_password_resets_token ON password_resets(token_hash);
 
 CREATE TABLE IF NOT EXISTS servers (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -68,15 +77,23 @@ CREATE INDEX IF NOT EXISTS idx_members_user        ON server_members(user_id);
 if (!db.prepare("PRAGMA table_info(servers)").all().some((c) => c.name === "is_public")) {
   db.exec("ALTER TABLE servers ADD COLUMN is_public INTEGER NOT NULL DEFAULT 0");
 }
-// Migración: código de recuperación para restablecer la contraseña (usuarios viejos quedan en NULL).
-for (const col of ["recovery_hash", "recovery_salt"]) {
-  if (!db.prepare("PRAGMA table_info(users)").all().some((c) => c.name === col)) {
-    db.exec(`ALTER TABLE users ADD COLUMN ${col} TEXT`);
-  }
+// Migraciones para bases ya creadas.
+if (!db.prepare("PRAGMA table_info(users)").all().some((c) => c.name === "email")) {
+  db.exec("ALTER TABLE users ADD COLUMN email TEXT");
+}
+try {
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email) WHERE email IS NOT NULL");
+} catch (err) {
+  console.error("[db] No se pudo crear el índice único de email:", err.message);
+}
+try {
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_nocase ON users(username COLLATE NOCASE)");
+} catch (err) {
+  console.error("[db] No se pudo crear el índice único de username (sin mayúsculas):", err.message);
 }
 
 export const q = {
-  userById: db.prepare("SELECT id, username, display_name, created_at FROM users WHERE id = ?"),
+  userById: db.prepare("SELECT id, username, display_name, email, created_at FROM users WHERE id = ?"),
   userByUsername: db.prepare("SELECT * FROM users WHERE username = ?"),
   serverById: db.prepare("SELECT * FROM servers WHERE id = ?"),
   member: db.prepare("SELECT role FROM server_members WHERE server_id = ? AND user_id = ?"),

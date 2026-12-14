@@ -1,6 +1,12 @@
 // Forma pública de las entidades (nunca devolver password_hash/salt).
 import { q } from "./db.js";
 
+/** Igual que presentUser pero incluye el email: SOLO para respuestas del propio usuario. */
+export function presentSelfUser(row) {
+  if (!row) return null;
+  return { ...presentUser(row), email: row.email ?? null };
+}
+
 export function presentUser(row) {
   if (!row) return null;
   return { id: row.id, username: row.username, display_name: row.display_name || row.username, created_at: row.created_at };

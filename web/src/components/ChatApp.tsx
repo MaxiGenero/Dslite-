@@ -215,8 +215,6 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   const [editChannelTopic, setEditChannelTopic] = useState("");
   const [profileOpen, setProfileOpen] = useState(false);
   const [profileName, setProfileName] = useState("");
-  const [profilePassword, setProfilePassword] = useState("");
-  const [newRecoveryCode, setNewRecoveryCode] = useState<string | null>(null);
   const [createServerPublic, setCreateServerPublic] = useState(false);
   const [renameServerPublic, setRenameServerPublic] = useState(false);
   const [discoverOpen, setDiscoverOpen] = useState(false);
@@ -1392,22 +1390,6 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     }
   }
 
-  async function submitRegenerateRecovery() {
-    if (!profilePassword) return;
-    setModalLoading(true);
-    setModalError(null);
-    setNewRecoveryCode(null);
-    try {
-      const res = await api.regenerateRecovery(profilePassword);
-      setNewRecoveryCode(res.recovery_code);
-      setProfilePassword("");
-    } catch (err) {
-      setModalError(err instanceof ApiError ? err.message : "No se pudo generar el código nuevo.");
-    } finally {
-      setModalLoading(false);
-    }
-  }
-
   async function runConfirm() {
     if (!confirm) return;
     setConfirmLoading(true);
@@ -1719,7 +1701,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
             className="icon-btn"
             title="Editar tu nombre"
             aria-label="Editar tu nombre para mostrar"
-            onClick={() => { setProfileName(user.display_name); setProfilePassword(""); setNewRecoveryCode(null); setModalError(null); setProfileOpen(true); }}
+            onClick={() => { setProfileName(user.display_name); setModalError(null); setProfileOpen(true); }}
           >
             ✏️
           </button>
@@ -2404,28 +2386,12 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
           onChange={(e) => setProfileName(e.target.value)}
           onKeyDown={enterSubmits(() => { void submitProfile(); })}
         />
-        <Input
-          label="Contraseña actual (para un código nuevo)"
-          type="password"
-          autoComplete="current-password"
-          value={profilePassword}
-          onChange={(e) => setProfilePassword(e.target.value)}
-          hint="Genera un código de recuperación nuevo (el anterior deja de servir)."
-        />
-        <Button
-          type="button" variant="secondary" loading={modalLoading} disabled={!profilePassword}
-          onClick={() => { void submitRegenerateRecovery(); }}
-        >
-          🔑 Generar código de recuperación nuevo
-        </Button>
-        {newRecoveryCode && (
-          <>
-            <p className="recovery-code-display">{newRecoveryCode}</p>
-            <Alert tone="warning" title="Guardalo ahora">
-              Este es tu código nuevo: sin él no podemos restablecer tu contraseña.
-            </Alert>
-          </>
-        )}
+        <p className="modal-hint">
+          Usuario: <strong>@{user.username}</strong>
+          {user.email
+            ? <> · Email registrado: <strong>{user.email}</strong> (a este mail llegan los links para restablecer la contraseña).</>
+            : <> · Esta cuenta no tiene email cargado: no podrás restablecer la contraseña por mail.</>}
+        </p>
       </Modal>
 
       <Modal

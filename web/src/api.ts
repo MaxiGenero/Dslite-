@@ -5,6 +5,7 @@ export interface User {
   id: number;
   username: string;
   display_name: string;
+  email?: string | null; // solo viene en las respuestas del propio usuario
   created_at?: string;
 }
 
@@ -48,7 +49,6 @@ export interface Member extends User {
 export interface AuthResponse {
   user: User;
   token: string;
-  recovery_code?: string; // Solo al registrarse: guardarlo, no se repite
 }
 
 export class ApiError extends Error {
@@ -154,14 +154,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 const json = (body: unknown): RequestInit => ({ method: "POST", body: JSON.stringify(body) });
 
 export const api = {
-  register: (username: string, password: string, displayName?: string) =>
-    request<AuthResponse>("/auth/register", json({ username, password, display_name: displayName || undefined })),
+  register: (username: string, password: string, displayName: string, email: string) =>
+    request<AuthResponse>("/auth/register", json({ username, password, display_name: displayName || undefined, email })),
   login: (username: string, password: string) =>
     request<AuthResponse>("/auth/login", json({ username, password })),
-  resetPassword: (username: string, recoveryCode: string, newPassword: string) =>
-    request<{ recovery_code: string }>("/auth/reset-password", json({ username, recovery_code: recoveryCode, new_password: newPassword })),
-  regenerateRecovery: (password: string) =>
-    request<{ recovery_code: string }>("/users/me/recovery-code", { method: "PATCH", body: JSON.stringify({ password }) }),
+  forgotPassword: (email: string) =>
+    request<{ ok: boolean }>("/auth/forgot-password", json({ email })),
+  resetPassword: (token: string, newPassword: string) =>
+    request<{ ok: boolean }>("/auth/reset-password", json({ token, new_password: newPassword })),
   me: () => request<User>("/users/me"),
   updateMe: (displayName: string) =>
     request<User>("/users/me", { method: "PATCH", body: JSON.stringify({ display_name: displayName }) }),
