@@ -408,6 +408,9 @@
 .voice-lobby__empty { color: var(--ds-color-text-muted); text-align: center; }
 .voice-lobby__user { display: flex; align-items: center; gap: var(--ds-space-3); font-weight: var(--ds-font-weight-medium); }
 .voice-lobby__user-actions { margin-left: auto; display: inline-flex; gap: 2px; }
+.voice-lobby__link { margin-left: auto; font-size: var(--ds-font-size-xs); font-weight: var(--ds-font-weight-regular, 400); }
+.voice-lobby__link--pending { color: var(--ds-color-text-muted); }
+.voice-lobby__link--bad { color: var(--ds-color-danger); }
 .icon-btn--danger { color: var(--ds-color-danger); }
 .voice-lobby__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--ds-space-3); }
 .voice-lobby__note { color: var(--ds-color-text-muted); font-size: var(--ds-font-size-xs); text-align: center; max-width: 26rem; }

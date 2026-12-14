@@ -205,6 +205,9 @@ export const api = {
     request<Message>(`/messages/${messageId}`, { method: "PATCH", body: JSON.stringify({ content }) }),
   deleteMessage: (messageId: number) =>
     request<void>(`/messages/${messageId}`, { method: "DELETE" }),
+
+  /** Servidores STUN/TURN para la voz y la pantalla compartida. */
+  rtcConfig: () => request<{ ice_servers: RTCIceServer[] }>("/rtc/config"),
 };
 
 /** URL del gateway WebSocket: mismo origen que la API configurada. */

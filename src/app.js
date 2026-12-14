@@ -8,6 +8,7 @@ import { authRoutes } from "./routes/auth.js";
 import { serverRoutes } from "./routes/servers.js";
 import { channelRoutes } from "./routes/channels.js";
 import { messageRoutes } from "./routes/messages.js";
+import { rtcRoutes } from "./routes/rtc.js";
 
 export function buildApp() {
   const app = Fastify({
@@ -35,7 +36,7 @@ export function buildApp() {
     ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg",
     ".ico": "image/x-icon", ".woff2": "font/woff2", ".map": "application/json",
   };
-  const API_RE = /^\/(auth|users|servers|channels|messages|health|ws)(\/|$)/;
+  const API_RE = /^\/(auth|users|servers|channels|messages|rtc|health|ws)(\/|$)/;
 
   app.setNotFoundHandler(async (request, reply) => {
     if (servingWeb && request.method === "GET") {
@@ -74,6 +75,7 @@ export function buildApp() {
   serverRoutes(app, hub);
   channelRoutes(app, hub);
   messageRoutes(app, hub);
+  rtcRoutes(app);
 
   return { app, hub };
 }
