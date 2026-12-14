@@ -104,7 +104,7 @@ export function AuthScreen({ onAuth, theme, onToggleTheme }: AuthScreenProps) {
           <div className="auth-mode-toggle" role="tablist" aria-label="Ingresar o registrarse">
             <Button
               type="button"
-              variant={mode === "login" || mode === "forgot" || mode === "reset" ? "primary" : "ghost"}
+              variant={mode === "login" ? "primary" : "ghost"}
               role="tab"
               aria-selected={mode === "login"}
               onClick={() => { setMode("login"); setError(null); }}
