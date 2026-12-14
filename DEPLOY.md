@@ -81,6 +81,67 @@ propio, construye la imagen y levanta `docker-compose.yml` (puerto host 80 →
 | `DATABASE_PATH` | `data/app.db` | Montá un volumen ahí si querés persistencia. |
 | `JWT_SECRET` | secreto de desarrollo | **Cambiar siempre en producción.** |
 | `WEB_DIST` | `web/dist` | Dónde está el front compilado. |
+| `CLOUDFLARE_TURN_KEY_ID` | — | TURN de Cloudflare (opción A, abajo). **Sin un TURN la voz falla entre muchas redes.** |
+| `CLOUDFLARE_TURN_API_TOKEN` | — | Token de esa misma TURN key. |
+| `TURN_URLS` | — | TURN con usuario fijo (opción B), separados por coma. |
+| `TURN_USERNAME` | — | Usuario del TURN (opción B). |
+| `TURN_CREDENTIAL` | — | Contraseña del TURN (opción B). |
+| `STUN_URLS` | STUN de Google | Solo si querés usar otros STUN. |
+
+## Voz entre redes distintas: servidor TURN
+
+La voz, las llamadas y la pantalla compartida van **directo entre los
+navegadores** (WebRTC). El servidor de DSlite solo los presenta. Con STUN
+(incluido) eso anda cuando las dos redes permiten la conexión directa, pero
+muchas no lo permiten (CGNAT del proveedor, datos móviles, routers estrictos).
+El síntoma es justo ese: los dos aparecen en el canal, se ve quién habla,
+pero **el otro no escucha nada** ni ve la pantalla.
+
+La solución es un servidor **TURN**, que retransmite el audio/video cuando
+no hay camino directo. Solo se usa cuando hace falta; si hay conexión
+directa, el tráfico no pasa por él.
+
+**Opción A (recomendada): Cloudflare TURN.** Plan gratis amplio (al
+momento de escribir esto, los primeros 1.000 GB al mes). El servidor de
+DSlite genera solo las credenciales temporales; vos cargás dos valores:
+
+1. En <https://dash.cloudflare.com> (cuenta gratis) → **Realtime** →
+   **TURN Server** → **Create** (nombre: `dslite`).
+2. Copiá los dos valores que muestra: **Turn Token ID** y **API Token**
+   (el token se ve una sola vez; si lo perdés, creá otra key).
+3. En el hosting, como variables de entorno:
+
+```bash
+CLOUDFLARE_TURN_KEY_ID=<Turn Token ID>
+CLOUDFLARE_TURN_API_TOKEN=<API Token>
+```
+
+**Opción B: TURN con usuario y contraseña fijos** (Metered, otro servicio,
+o `coturn` propio en la VM de la opción D abriendo UDP 3478 y el rango de
+relay). Copiá las URLs, el usuario y la contraseña que te da el servicio:
+
+```bash
+TURN_URLS=turn:turn.ejemplo.com:3478,turn:turn.ejemplo.com:443?transport=tcp,turns:turn.ejemplo.com:443?transport=tcp
+TURN_USERNAME=usuario
+TURN_CREDENTIAL=contraseña
+```
+
+Incluí las variantes `?transport=tcp` y `turns:` en el 443 si el servicio
+las ofrece: atraviesan firewalls que bloquean UDP.
+
+**En Render:** el servicio → **Environment** → agregar las variables (el
+`render.yaml` ya las declara). Ojo: en el plan free **cada deploy borra la
+base** (usuarios, servidores, mensajes); si no querés perderla ahora,
+guardá sin redeployar y se aplican en el próximo deploy.
+
+La app las toma de `GET /rtc/config` (solo usuarios logueados) al entrar a
+un canal de voz o a una llamada. En el canal, al lado de cada persona se ve
+**conectando…** o **sin conexión** si el enlace con ella no se logra. Si
+Cloudflare falla, el servidor lo avisa en sus logs y la voz sigue con STUN.
+
+**App de escritorio:** trae el front adentro, así que las mejoras de voz le
+llegan recién con un instalador nuevo (bump de versión + tag, ver
+`DESKTOP.md`). Las variables de TURN, en cambio, no requieren recompilar.
 
 Sin Docker también vale el proceso pelado: `cd web && npm run build` +
 `npm start` en la raíz (con `HOST=0.0.0.0`).

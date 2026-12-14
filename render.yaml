@@ -13,6 +13,20 @@ services:
         value: 0.0.0.0
       - key: JWT_SECRET
         generateValue: true
+      # TURN para que la voz funcione entre redes que bloquean la conexión
+      # directa (ver DEPLOY.md). sync: false = Render las pide en el dashboard.
+      # Opción A (Cloudflare):
+      - key: CLOUDFLARE_TURN_KEY_ID
+        sync: false
+      - key: CLOUDFLARE_TURN_API_TOKEN
+        sync: false
+      # Opción B (TURN con usuario fijo):
+      - key: TURN_URLS
+        sync: false
+      - key: TURN_USERNAME
+        sync: false
+      - key: TURN_CREDENTIAL
+        sync: false
 # Notas del plan free: la instancia duerme tras inactividad y el disco es
 # efímero (los datos se pierden en cada redeploy). Para datos persistentes
 # hace falta un disco pago o una base externa (fuera del alcance del MVP).

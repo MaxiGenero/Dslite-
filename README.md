@@ -113,6 +113,7 @@ Todos salvo `/health` y `/auth/*` requieren `Authorization: Bearer <token>`.
 | POST | `/channels/:id/messages` | `{content}` (máx. 2000) → broadcast `MESSAGE_CREATE` |
 | PATCH | `/messages/:id` | editar (solo autor) |
 | DELETE | `/messages/:id` | borrar (autor, owner o admin) |
+| GET | `/rtc/config` | servidores STUN/TURN para WebRTC (`{ice_servers}`; TURN por env, ver `DEPLOY.md`) |
 
 Errores: siempre `{ "error": "..." }` con status 400/401/403/404/409.
 
@@ -140,6 +141,13 @@ front (`web/`) pone micrófono con `getUserMedia`, una `RTCPeerConnection`
 por par (quien entra inicia), mute y salida limpia al cambiar de servidor,
 borrar el canal o cerrar sesión. Alcanza para grupos chicos; escalar a
 muchos usuarios requeriría un SFU.
+
+Cada par usa *perfect negotiation*: cualquiera de los dos puede renegociar
+en cualquier momento (empezar o dejar de compartir pantalla con la llamada
+ya conectada) y si las dos ofertas se cruzan, el lado "educado" (el de
+`client_id` menor) cede. Si la conexión falla se reintenta una vez con
+reinicio de ICE. Los servidores STUN/TURN salen de `GET /rtc/config`: **entre
+redes distintas hace falta un TURN** o el otro no escucha (ver `DEPLOY.md`).
 
 **Invitaciones y llamadas directas:** `VOICE_INVITE {to_user_id, server_id,
 channel_id}` le llega como notificación a las sesiones abiertas del invitado

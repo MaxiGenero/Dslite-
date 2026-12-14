@@ -89,6 +89,19 @@ function peerKey(userId: number, clientId: number): string {
   return `${userId}:${clientId}`;
 }
 
+// Solo STUN: alcanza cuando las dos redes permiten conexión directa. Si el
+// servidor tiene TURN configurado, GET /rtc/config lo agrega (ver DEPLOY.md).
+const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
+  { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
+];
+
+interface PeerNegotiation {
+  polite: boolean;      // ante dos ofertas cruzadas, el "educado" cede la suya
+  makingOffer: boolean;
+  ignoreOffer: boolean;
+  restarted: boolean;   // ya intentamos un reinicio de ICE tras un fallo
+}
+
 interface ConfirmState {
   title: string;
   body: string;
@@ -175,6 +188,8 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
   const [remoteVideos, setRemoteVideos] = useState<Record<string, MediaStream>>({});
   const [watchingKey, setWatchingKey] = useState<string | null>(null);
+  // Estado de la conexión WebRTC con cada par (para avisar si no logra conectar).
+  const [peerStatus, setPeerStatus] = useState<Record<string, RTCPeerConnectionState>>({});
 
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -218,6 +233,12 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   const joinedVoiceRef = useRef<{ serverId: number; channelId: number } | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  // "Perfect negotiation" por par: cualquiera de los dos puede renegociar
+  // (ej. compartir pantalla con la llamada ya conectada) sin que choquen ofertas.
+  const negotiationRef = useRef<Map<string, PeerNegotiation>>(new Map());
+  // STUN/TURN que entrega el servidor (GET /rtc/config). Sin TURN, dos redes
+  // que bloquean la conexión directa no se escuchan.
+  const iceServersRef = useRef<RTCIceServer[]>(DEFAULT_ICE_SERVERS);
   const lastTypingSentRef = useRef(0);
   const analysersRef = useRef<Map<string, AnalyserNode>>(new Map());
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -368,12 +389,39 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [audioSettings.remoteVolume, audioSettings.outputDeviceId, joinedVoiceId, dmCall?.callId]);
 
+  async function loadIceServers() {
+    try {
+      const cfg = await api.rtcConfig();
+      if (Array.isArray(cfg.ice_servers) && cfg.ice_servers.length > 0) iceServersRef.current = cfg.ice_servers;
+    } catch {
+      // Servidor viejo sin /rtc/config o sin red: seguimos con STUN.
+    }
+  }
+
+  // Cierra todas las conexiones de voz (al cambiar de canal, salir o reconectar).
+  function closeAllPeers() {
+    peersRef.current.forEach((pc) => pc.close());
+    peersRef.current.clear();
+    negotiationRef.current.clear();
+    setRemoteStreams({});
+    setRemoteVideos({});
+    setPeerStatus({});
+    setWatchingKey((prev) => (prev === "me" ? prev : null));
+  }
+
   function closePeer(key: string) {
     const pc = peersRef.current.get(key);
     if (pc) {
       pc.close();
       peersRef.current.delete(key);
     }
+    negotiationRef.current.delete(key);
+    setPeerStatus((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
     setRemoteStreams((prev) => {
       if (!(key in prev)) return prev;
       const next = { ...prev };
@@ -394,36 +442,84 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     const existing = peersRef.current.get(key);
     if (existing) return existing;
 
-    const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
+    const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
     peersRef.current.set(key, pc);
+    // Regla fija y simétrica (los dos lados llegan a la misma conclusión).
+    const neg: PeerNegotiation = {
+      polite: (myClientIdRef.current ?? 0) < clientId,
+      makingOffer: false,
+      ignoreOffer: false,
+      restarted: false,
+    };
+    negotiationRef.current.set(key, neg);
 
-    const stream = voiceMicChainRef.current?.stream ?? localStreamRef.current;
-    if (stream) stream.getTracks().forEach((track) => pc.addTrack(track, stream));
-    attachScreenTracks(pc);
+    // Cualquier cambio de pistas (micrófono al entrar, pantalla al compartir o
+    // dejar de compartir) dispara una nueva oferta. Antes la pantalla se
+    // agregaba sin renegociar y al otro nunca le llegaba el video.
+    pc.onnegotiationneeded = async () => {
+      try {
+        neg.makingOffer = true;
+        await pc.setLocalDescription();
+        const desc = pc.localDescription;
+        if (desc) sendSignal(clientId, desc.type === "answer" ? "answer" : "offer", desc.toJSON());
+      } catch {
+        // La conexión se cerró a mitad de camino: no hay nada que negociar.
+      } finally {
+        neg.makingOffer = false;
+      }
+    };
 
     pc.onicecandidate = (e) => {
       if (e.candidate) sendSignal(clientId, "ice", e.candidate.toJSON());
     };
+
+    pc.onconnectionstatechange = () => {
+      if (peersRef.current.get(key) !== pc) return;
+      const state = pc.connectionState;
+      setPeerStatus((prev) => (prev[key] === state ? prev : { ...prev, [key]: state }));
+      if (state === "connected") neg.restarted = false;
+      if (state !== "failed") return;
+      if (!neg.restarted) {
+        // Un reintento: a veces la red cambió (wifi ↔ datos) o un candidato tardó.
+        neg.restarted = true;
+        pc.restartIce();
+        return;
+      }
+      pushToast({
+        title: "Voz sin conexión",
+        text: `No se pudo conectar el audio con ${nameOf(userId)}. Sus redes bloquean la conexión directa: el servidor necesita un TURN configurado (ver DEPLOY.md).`,
+        durationMs: 15000,
+      });
+    };
+
     pc.ontrack = (e) => {
       const remote = e.streams[0];
       if (!remote) return;
       if (e.track.kind === "video") {
         setRemoteVideos((prev) => ({ ...prev, [key]: remote }));
+        // Cuando el otro deja de compartir, la pista se quita de su stream.
+        remote.onremovetrack = () => {
+          if (remote.getVideoTracks().length > 0) return;
+          setRemoteVideos((prev) => {
+            if (prev[key] !== remote) return prev;
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
+          setWatchingKey((prev) => (prev === key ? null : prev));
+        };
         return;
       }
       ensureAnalyser(key, remote);
       setRemoteStreams((prev) => ({ ...prev, [key]: remote }));
     };
 
-    if (initiator) {
-      // Solo quien recién entró inicia la conexión (ver VOICE_PEERS): sin glare.
-      void pc.createOffer()
-        .then((offer) => pc.setLocalDescription(offer))
-        .then(() => {
-          if (pc.localDescription) sendSignal(clientId, "offer", pc.localDescription.toJSON());
-        })
-        .catch(() => setVoiceError("No se pudo iniciar la conexión de voz con un usuario."));
-    }
+    const stream = voiceMicChainRef.current?.stream ?? localStreamRef.current;
+    if (stream) stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+    else if (initiator) pc.addTransceiver("audio", { direction: "recvonly" }); // igual quiero escuchar
+    attachScreenTracks(pc);
+    // Agregar pistas dispara onnegotiationneeded: quien recién entró (initiator)
+    // ofrece; el otro lado crea la conexión al recibir esa oferta.
     return pc;
   }
 
@@ -431,18 +527,31 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     if (!joinedVoiceRef.current) return;
     const key = peerKey(d.from_user_id, d.from_client_id);
     try {
-      if (d.kind === "offer") {
-        const pc = peersRef.current.get(key) ?? createPeerConnection(d.from_user_id, d.from_client_id, false);
-        await pc.setRemoteDescription(d.payload as RTCSessionDescriptionInit);
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        if (pc.localDescription) sendSignal(d.from_client_id, "answer", pc.localDescription.toJSON());
-      } else if (d.kind === "answer") {
-        const pc = peersRef.current.get(key);
-        if (pc) await pc.setRemoteDescription(d.payload as RTCSessionDescriptionInit);
+      if (d.kind === "offer" || d.kind === "answer") {
+        const description = d.payload as RTCSessionDescriptionInit;
+        const pc = peersRef.current.get(key)
+          ?? (description.type === "offer" ? createPeerConnection(d.from_user_id, d.from_client_id, false) : null);
+        const neg = negotiationRef.current.get(key);
+        if (!pc || !neg) return;
+        // Dos ofertas cruzadas (los dos renegociaron a la vez): el "educado"
+        // descarta la suya y acepta la del otro; el otro ignora la entrante.
+        const collision = description.type === "offer" && (neg.makingOffer || pc.signalingState !== "stable");
+        neg.ignoreOffer = !neg.polite && collision;
+        if (neg.ignoreOffer) return;
+        await pc.setRemoteDescription(description);
+        if (description.type === "offer") {
+          await pc.setLocalDescription();
+          if (pc.localDescription) sendSignal(d.from_client_id, "answer", pc.localDescription.toJSON());
+        }
       } else if (d.kind === "ice" && d.payload) {
         const pc = peersRef.current.get(key);
-        if (pc) await pc.addIceCandidate(d.payload as RTCIceCandidateInit);
+        const neg = negotiationRef.current.get(key);
+        if (!pc) return;
+        try {
+          await pc.addIceCandidate(d.payload as RTCIceCandidateInit);
+        } catch (err) {
+          if (!neg?.ignoreOffer) throw err;
+        }
       }
     } catch {
       // Señalización tardía/duplicada (ej.: el otro ya salió): se ignora.
@@ -451,9 +560,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
 
   function leaveVoice() {
     stopScreenShare();
-    peersRef.current.forEach((pc) => pc.close());
-    peersRef.current.clear();
-    setRemoteStreams({});
+    closeAllPeers();
     localStreamRef.current?.getTracks().forEach((track) => track.stop());
     localStreamRef.current = null;
     if (joinedVoiceRef.current) sendWs("VOICE_LEAVE", {});
@@ -483,11 +590,10 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
       if (!localStreamRef.current) {
         localStreamRef.current = await acquireMic();
       }
+      await loadIceServers();
       // Si venía de otro canal, las conexiones viejas ya no sirven.
       stopScreenShare();
-      peersRef.current.forEach((pc) => pc.close());
-      peersRef.current.clear();
-      setRemoteStreams({});
+      closeAllPeers();
       if (joinedVoiceRef.current) sendWs("VOICE_LEAVE", {});
 
       joinedVoiceRef.current = { serverId, channelId: channel.id };
@@ -570,7 +676,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   }
 
   function createDmPeer(peerUserId: number, callId: string, initiator: boolean): RTCPeerConnection {
-    const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
+    const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
     dmPcRef.current = pc;
     const stream = dmMicChainRef.current?.stream ?? dmStreamRef.current;
     if (stream) stream.getTracks().forEach((track) => pc.addTrack(track, stream));
@@ -614,6 +720,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
       pushToast({ title: "Llamada directa", text: "No se pudo acceder al micrófono (permiso denegado o sin HTTPS)." });
       return;
     }
+    await loadIceServers();
     dmStreamRef.current = stream;
     dmMicChainRef.current = buildMicChain(stream);
     ensureAnalyser("me-dm", dmMicChainRef.current.gain);
@@ -634,6 +741,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
       endDmCall("declined");
       return;
     }
+    await loadIceServers();
     dmStreamRef.current = stream;
     dmMicChainRef.current = buildMicChain(stream);
     ensureAnalyser("me-dm", dmMicChainRef.current.gain);
@@ -930,9 +1038,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
             // las conexiones como cuando me uní por primera vez).
             const joined = joinedVoiceRef.current;
             if (joined) {
-              peersRef.current.forEach((pc) => pc.close());
-              peersRef.current.clear();
-              setRemoteStreams({});
+              closeAllPeers();
               sendWs("VOICE_JOIN", { server_id: joined.serverId, channel_id: joined.channelId });
             }
             break;
@@ -1089,7 +1195,12 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
           }
           case "VOICE_STATE": {
             const d = data as { user_id: number; client_id: number; server_id: number; channel_id: number; joined: boolean };
-            if (d.server_id !== selectedServerIdRef.current) break;
+            if (d.server_id !== selectedServerIdRef.current) {
+              // Estoy en voz en un servidor pero mirando otro: igual corto la
+              // conexión con quien se fue (si no, queda colgada).
+              if (!d.joined && joinedVoiceRef.current?.serverId === d.server_id) closePeer(peerKey(d.user_id, d.client_id));
+              break;
+            }
             if (d.joined) {
               setVoiceUsers((prev) =>
                 prev.some((v) => v.client_id === d.client_id)
@@ -1686,6 +1797,12 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                 const member = members.find((m) => m.id === v.user_id);
                 const isMe = v.client_id === myClientIdRef.current;
                 const isSpeaking = speaking[isMe ? "me" : peerKey(v.user_id, v.client_id)];
+                // Solo si yo también estoy en este canal tengo conexión con el otro.
+                const link = !isMe && joinedVoiceId === currentChannel.id && v.user_id !== user.id
+                  ? peerStatus[peerKey(v.user_id, v.client_id)] ?? "new"
+                  : null;
+                const linkLabel = link === "failed" || link === "disconnected" ? "sin conexión"
+                  : link === "new" || link === "connecting" ? "conectando…" : null;
                 return (
                   <li
                     key={v.client_id}
@@ -1696,6 +1813,11 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                       {member?.display_name ?? member?.username ?? `Usuario ${v.user_id}`}
                       {isMe ? " (vos)" : ""}
                     </span>
+                    {linkLabel && (
+                      <span className={`voice-lobby__link voice-lobby__link--${link === "failed" || link === "disconnected" ? "bad" : "pending"}`}>
+                        {linkLabel}
+                      </span>
+                    )}
                     {isMe && (
                       <span className="voice-lobby__user-actions">
                         <button

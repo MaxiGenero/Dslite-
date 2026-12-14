@@ -33,6 +33,7 @@ export default defineConfig({
       "/servers": apiProxy,
       "/channels": apiProxy,
       "/messages": apiProxy,
+      "/rtc": apiProxy,
       "/ws": { ...apiProxy, target: "ws://127.0.0.1:3000", ws: true },
     },
   },

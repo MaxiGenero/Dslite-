@@ -280,6 +280,15 @@ const resetAgain = await api("POST", "/auth/reset-password", {
 });
 assert(resetAgain.status === 200, "el código regenerado también restablece");
 
+console.log("11) Configuración WebRTC (STUN/TURN)");
+const rtcAnon = await api("GET", "/rtc/config");
+assert(rtcAnon.status === 401, "sin login no se entregan los servidores ICE (protege las credenciales TURN)");
+const rtc = await api("GET", "/rtc/config", { token: a.data.token });
+assert(
+  rtc.status === 200 && Array.isArray(rtc.data.ice_servers) && rtc.data.ice_servers.some((s) => [].concat(s.urls).some((u) => u.startsWith("stun:"))),
+  "logueado recibe la lista de servidores ICE (al menos un STUN)",
+);
+
 outWs.close();
 anaWs.close();
 ws.close();
