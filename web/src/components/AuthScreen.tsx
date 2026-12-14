@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Alert, Button, Card, Input } from "@ds/components/index.ts";
-import { ApiError, api, getServerUrl, setServerUrl, type User } from "../api";
+import { ApiError, api, type User } from "../api";
 
 interface AuthScreenProps {
   onAuth: (user: User, token: string) => void;
@@ -25,7 +25,6 @@ export function AuthScreen({ onAuth, theme, onToggleTheme }: AuthScreenProps) {
   const [password, setPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [serverUrl, setServerUrlState] = useState(() => getServerUrl());
   const [error, setError] = useState<string | null>(null);
   const [doneMsg, setDoneMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -34,8 +33,7 @@ export function AuthScreen({ onAuth, theme, onToggleTheme }: AuthScreenProps) {
     e.preventDefault();
     setError(null);
     setDoneMsg(null);
-    // La URL del servidor manda sobre el resto de las llamadas (API y WS).
-    setServerUrl(serverUrl);
+    // El servidor API se resuelve solo (mismo origen o el de la app instalada).
     setLoading(true);
     try {
       if (mode === "reset") {
@@ -102,6 +100,7 @@ export function AuthScreen({ onAuth, theme, onToggleTheme }: AuthScreenProps) {
         </div>
 
         <Card padded>
+          {(mode === "login" || mode === "register") && (
           <div className="auth-mode-toggle" role="tablist" aria-label="Ingresar o registrarse">
             <Button
               type="button"
@@ -122,6 +121,7 @@ export function AuthScreen({ onAuth, theme, onToggleTheme }: AuthScreenProps) {
               Registrarme
             </Button>
           </div>
+          )}
 
           {error && (
             <Alert tone="danger" title="No pudimos continuar" onDismiss={() => setError(null)}>
@@ -205,16 +205,6 @@ export function AuthScreen({ onAuth, theme, onToggleTheme }: AuthScreenProps) {
               </>
             )}
 
-            <Input
-              label="Servidor"
-              type="text"
-              inputMode="url"
-              autoComplete="off"
-              value={serverUrl}
-              onChange={(e) => setServerUrlState(e.target.value)}
-              placeholder="https://dslite-xxxx.onrender.com"
-              hint="Opcional: vacío = el mismo servidor que sirvió esta página."
-            />
             <Button type="submit" loading={loading} className="auth-submit">
               {submitLabel}
             </Button>
@@ -239,8 +229,7 @@ export function AuthScreen({ onAuth, theme, onToggleTheme }: AuthScreenProps) {
 
         <p className="auth-footnote">
           ¿Primera vez? Registrate con email, usuario y contraseña (mín. 8).
-          El usuario no se puede repetir.<br />
-          La API tiene que estar corriendo en el puerto 3000.
+          El usuario y el email no se pueden repetir.
         </p>
       </div>
     </div>
