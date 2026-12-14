@@ -1,6 +1,6 @@
 [package]
 name = "dslite-desktop"
-version = "0.2.1"
+version = "0.2.2"
 description = "DSlite — app de escritorio (cliente del servidor)"
 edition = "2021"
 

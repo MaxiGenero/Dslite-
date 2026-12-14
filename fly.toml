@@ -1,0 +1,26 @@
+# Fly.io — DSlite siempre encendido, con volumen persistente para SQLite.
+# Desplegar: fly deploy
+app = "dslite"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  HOST = "0.0.0.0"
+  DATABASE_PATH = "/app/data/app.db"
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  auto_stop_machines = false
+  auto_start_machines = true
+  min_machines_running = 1
+
+[vm]
+  size = "shared-cpu-1x"
+  memory = "256MB"
+
+[[mounts]]
+  source = "dslite_data"
+  destination = "/app/data"
