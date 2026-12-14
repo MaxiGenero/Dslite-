@@ -1,4 +1,17 @@
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { db, isMember, memberRole, q, tx } from "../db.js";
+
+function iconsDir() {
+  return path.join(path.dirname(process.env.DATABASE_PATH || "data/app.db"), "icons");
+}
+function clearServerIconFiles(serverId) {
+  try {
+    for (const f of readdirSync(iconsDir())) {
+      if (f.startsWith(`${serverId}.`)) rmSync(path.join(iconsDir(), f), { force: true });
+    }
+  } catch { /* todavía no hay carpeta */ }
+}
 import { authenticate, httpError } from "../auth.js";
 import { presentServer, presentUser } from "../presenters.js";
 import { optionalString, parseId, requireString } from "../validate.js";
@@ -88,11 +101,41 @@ export function serverRoutes(app, hub) {
     return presentServer(server, memberRole(id, request.user.id));
   });
 
+  // Ícono del servidor: llega recortado desde el front (data URL), se guarda
+  // como archivo en el volumen (data/icons/<id>.<ext>). Solo owner/admin.
+  app.patch("/servers/:id/icon", { preHandler: authenticate, bodyLimit: 700 * 1024 }, async (request, reply) => {
+    const id = parseId(request.params.id, "server id");
+    const role = requireServerAdmin(request, id);
+    const match = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(request.body?.data_url || "");
+    if (!match) throw httpError(400, "El ícono tiene que ser una imagen PNG, JPG o WebP.");
+    const buffer = Buffer.from(match[2], "base64");
+    if (buffer.length === 0 || buffer.length > 512 * 1024) {
+      throw httpError(400, "La imagen es muy grande (máximo 512 KB ya procesada).");
+    }
+    mkdirSync(iconsDir(), { recursive: true });
+    clearServerIconFiles(id);
+    const ext = match[1] === "jpeg" ? "jpg" : match[1];
+    const filename = `${id}.${ext}`;
+    writeFileSync(path.join(iconsDir(), filename), buffer);
+    const iconUrl = `/icons/${filename}?v=${Date.now()}`;
+    db.prepare("UPDATE servers SET icon_url = ? WHERE id = ?").run(iconUrl, id);
+    return reply.send(presentServer(q.serverById.get(id), role));
+  });
+
+  app.delete("/servers/:id/icon", { preHandler: authenticate }, async (request, reply) => {
+    const id = parseId(request.params.id, "server id");
+    const role = requireServerAdmin(request, id);
+    clearServerIconFiles(id);
+    db.prepare("UPDATE servers SET icon_url = NULL WHERE id = ?").run(id);
+    return reply.send(presentServer(q.serverById.get(id), role));
+  });
+
   app.delete("/servers/:id", { preHandler: authenticate }, async (request, reply) => {
     const id = parseId(request.params.id, "server id");
     if (memberRole(id, request.user.id) !== "owner") throw httpError(403, "Solo el owner puede borrar el servidor");
     const members = db.prepare("SELECT user_id FROM server_members WHERE server_id = ?").all(id);
     db.prepare("DELETE FROM servers WHERE id = ?").run(id);
+    clearServerIconFiles(id);
     for (const m of members) hub.refreshSubscriptions(m.user_id);
     return reply.code(204).send();
   });

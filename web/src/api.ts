@@ -18,6 +18,7 @@ export interface Server {
   name: string;
   owner_id: number;
   is_public?: boolean;
+  icon_url?: string | null;
   member_count?: number;
   role?: MemberRole;
   created_at?: string;
@@ -189,6 +190,10 @@ export const api = {
     }),
   deleteServer: (serverId: number) =>
     request<void>(`/servers/${serverId}`, { method: "DELETE" }),
+  setServerIcon: (serverId: number, dataUrl: string) =>
+    request<Server>(`/servers/${serverId}/icon`, { method: "PATCH", body: JSON.stringify({ data_url: dataUrl }) }),
+  removeServerIcon: (serverId: number) =>
+    request<Server>(`/servers/${serverId}/icon`, { method: "DELETE" }),
 
   listChannels: (serverId: number) => request<Channel[]>(`/servers/${serverId}/channels`),
   createChannel: (serverId: number, name: string, type: "text" | "voice", topic: string) =>

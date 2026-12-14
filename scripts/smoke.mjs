@@ -325,6 +325,26 @@ assert(meColor.data.name_color === "#ff8800" && !!meColor.data.avatar_url, "me d
 const removeAv = await api("DELETE", "/users/me/avatar", { token: loginNew.data.token });
 assert(removeAv.status === 200 && removeAv.data.avatar_url === null, "quitar la foto deja avatar_url en null");
 
+console.log("13) Icono de servidor y borrado por el owner");
+const iconSrv = await api("POST", "/servers", { token: loginNew.data.token, body: { name: `IconSrv ${suffix}` } });
+assert(iconSrv.status === 201 && !iconSrv.data.icon_url, "servidor creado sin icono");
+const iconByNonMember = await api("PATCH", `/servers/${iconSrv.data.id}/icon`, { token: b.data.token, body: { data_url: png1x1 } });
+assert(iconByNonMember.status === 403, "un no-miembro no puede cambiar el icono → 403");
+const iconSet = await api("PATCH", `/servers/${iconSrv.data.id}/icon`, { token: loginNew.data.token, body: { data_url: png1x1 } });
+assert(iconSet.status === 200 && iconSet.data.icon_url?.startsWith(`/icons/${iconSrv.data.id}.`), "el owner sube el icono del servidor");
+const iconFile = iconSet.data.icon_url.split("?")[0];
+const iconRes = await fetch(BASE + iconSet.data.icon_url);
+assert(iconRes.status === 200 && (iconRes.headers.get("content-type") || "").includes("image/png"), "el icono se sirve por /icons/<archivo>");
+const iconRemoved = await api("DELETE", `/servers/${iconSrv.data.id}/icon`, { token: loginNew.data.token });
+assert(iconRemoved.status === 200 && iconRemoved.data.icon_url === null, "quitar el icono deja icon_url en null");
+const iconGone = await fetch(BASE + iconFile);
+assert(iconGone.status === 404, "el archivo del icono ya no se sirve");
+await api("PATCH", `/servers/${iconSrv.data.id}/icon`, { token: loginNew.data.token, body: { data_url: png1x1 } });
+const delSrv = await api("DELETE", `/servers/${iconSrv.data.id}`, { token: loginNew.data.token });
+assert(delSrv.status === 204, "el owner borra el servidor → 204");
+const listAfterDel = await api("GET", "/servers", { token: loginNew.data.token });
+assert(!listAfterDel.data.some((s) => s.id === iconSrv.data.id), "el servidor borrado ya no aparece en la lista");
+
 outWs.close();
 anaWs.close();
 ws.close();

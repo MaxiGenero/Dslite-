@@ -36,7 +36,7 @@ export function buildApp() {
     ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg",
     ".ico": "image/x-icon", ".woff2": "font/woff2", ".map": "application/json",
   };
-  const API_RE = /^\/(auth|users|servers|channels|messages|rtc|avatars|health|ws)(\/|$)/;
+  const API_RE = /^\/(auth|users|servers|channels|messages|rtc|avatars|icons|health|ws)(\/|$)/;
 
   app.setNotFoundHandler(async (request, reply) => {
     if (servingWeb && request.method === "GET") {
@@ -54,6 +54,22 @@ export function buildApp() {
   });
 
   app.get("/health", async () => ({ status: "ok" }));
+
+  // Íconos de servidor (archivos en data/icons del volumen persistente).
+  app.get("/icons/:file", async (request, reply) => {
+    const file = request.params.file;
+    if (!/^\d+\.(png|jpg|jpeg|webp)$/.test(file)) {
+      return reply.code(404).send({ error: "Ícono no encontrado" });
+    }
+    const dir = path.join(path.dirname(process.env.DATABASE_PATH || "data/app.db"), "icons");
+    const filePath = path.join(dir, file);
+    if (!existsSync(filePath)) return reply.code(404).send({ error: "Ícono no encontrado" });
+    const types = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp" };
+    return reply
+      .type(types[path.extname(file)] ?? "application/octet-stream")
+      .header("cache-control", "public, max-age=86400")
+      .send(createReadStream(filePath));
+  });
 
   // Fotos de perfil (archivos en data/avatars del volumen persistente).
   const AVATAR_TYPES = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp" };

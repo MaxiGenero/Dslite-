@@ -853,7 +853,21 @@
   color: var(--ds-color-text-inverse);
   font-weight: var(--ds-font-weight-semibold);
   font-size: var(--ds-font-size-sm);
+  overflow: hidden;
 }
+.discover-initials img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.rail-server__img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; display: block; }
+.server-settings-danger {
+  border-top: var(--ds-border-width) solid var(--ds-color-danger-border);
+  margin-top: var(--ds-space-2);
+  padding-top: var(--ds-space-4);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--ds-space-2);
+}
+.server-settings-danger__title { color: var(--ds-color-danger); font-weight: var(--ds-font-weight-semibold); font-size: var(--ds-font-size-sm); }
+.server-settings-danger p { color: var(--ds-color-text-secondary); font-size: var(--ds-font-size-sm); }
 .discover-row__info { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: var(--ds-line-height-tight); }
 .discover-row__info strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .discover-row__info span { color: var(--ds-color-text-muted); font-size: var(--ds-font-size-xs); }

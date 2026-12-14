@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS servers (
   name       TEXT NOT NULL,
   owner_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   is_public  INTEGER NOT NULL DEFAULT 0,
+  icon_url   TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -78,6 +79,9 @@ CREATE INDEX IF NOT EXISTS idx_members_user        ON server_members(user_id);
 // Migración para bases ya creadas: servidores públicos descubribles (default privado).
 if (!db.prepare("PRAGMA table_info(servers)").all().some((c) => c.name === "is_public")) {
   db.exec("ALTER TABLE servers ADD COLUMN is_public INTEGER NOT NULL DEFAULT 0");
+}
+if (!db.prepare("PRAGMA table_info(servers)").all().some((c) => c.name === "icon_url")) {
+  db.exec("ALTER TABLE servers ADD COLUMN icon_url TEXT");
 }
 // Migraciones para bases ya creadas.
 if (!db.prepare("PRAGMA table_info(users)").all().some((c) => c.name === "email")) {

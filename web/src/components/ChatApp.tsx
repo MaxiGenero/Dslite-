@@ -263,6 +263,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   const voiceMicChainRef = useRef<{ stream: MediaStream; gain: GainNode } | null>(null);
   const dmMicChainRef = useRef<{ stream: MediaStream; gain: GainNode } | null>(null);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
+  const serverIconInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => { selectedServerIdRef.current = selectedServerId; }, [selectedServerId]);
   useEffect(() => { selectedChannelIdRef.current = selectedChannelId; }, [selectedChannelId]);
@@ -1410,13 +1411,8 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     }
   }
 
-  async function handleAvatarFile(file: File) {
-    if (!file.type.startsWith("image/")) {
-      setModalError("El archivo tiene que ser una imagen.");
-      return;
-    }
-    setModalLoading(true);
-    setModalError(null);
+  // Recorte cuadrado centrado y achicado a 256px (el tamaño de los globos).
+  async function imageFileToSquareDataUrl(file: File): Promise<string> {
     const objectUrl = URL.createObjectURL(file);
     try {
       const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -1425,7 +1421,6 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
         i.onerror = () => reject(new Error("No se pudo leer la imagen"));
         i.src = objectUrl;
       });
-      // Recorte cuadrado centrado y achicado a 256px (el tamaño de los globos).
       const side = Math.min(img.naturalWidth, img.naturalHeight);
       const out = Math.min(side, 256);
       const canvas = document.createElement("canvas");
@@ -1434,13 +1429,59 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
       const ctx = canvas.getContext("2d");
       if (!ctx) throw new Error("Canvas no disponible");
       ctx.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, out, out);
-      const updated = await api.uploadAvatar(canvas.toDataURL("image/jpeg", 0.85));
+      return canvas.toDataURL("image/jpeg", 0.85);
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+
+  async function handleAvatarFile(file: File) {
+    if (!file.type.startsWith("image/")) {
+      setModalError("El archivo tiene que ser una imagen.");
+      return;
+    }
+    setModalLoading(true);
+    setModalError(null);
+    try {
+      const updated = await api.uploadAvatar(await imageFileToSquareDataUrl(file));
       onUserUpdated?.(updated);
       pushToast({ title: "Foto de perfil", text: "Tu foto se actualizó.", durationMs: 6000 });
     } catch (err) {
       setModalError(err instanceof ApiError ? err.message : "No se pudo subir la foto.");
     } finally {
-      URL.revokeObjectURL(objectUrl);
+      setModalLoading(false);
+    }
+  }
+
+  async function handleServerIconFile(file: File) {
+    if (!currentServer) return;
+    if (!file.type.startsWith("image/")) {
+      setModalError("El archivo tiene que ser una imagen.");
+      return;
+    }
+    setModalLoading(true);
+    setModalError(null);
+    try {
+      const updated = await api.setServerIcon(currentServer.id, await imageFileToSquareDataUrl(file));
+      setServers((prev) => prev.map((s) => (s.id === updated.id ? { ...s, ...updated } : s)));
+      pushToast({ title: "Ícono del servidor", text: "El ícono se actualizó para todos los miembros.", durationMs: 6000 });
+    } catch (err) {
+      setModalError(err instanceof ApiError ? err.message : "No se pudo subir el ícono.");
+    } finally {
+      setModalLoading(false);
+    }
+  }
+
+  async function removeServerIcon() {
+    if (!currentServer) return;
+    setModalLoading(true);
+    setModalError(null);
+    try {
+      const updated = await api.removeServerIcon(currentServer.id);
+      setServers((prev) => prev.map((s) => (s.id === updated.id ? { ...s, ...updated } : s)));
+    } catch (err) {
+      setModalError(err instanceof ApiError ? err.message : "No se pudo quitar el ícono.");
+    } finally {
       setModalLoading(false);
     }
   }
@@ -1548,7 +1589,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
             aria-current={s.id === selectedServerId ? "true" : undefined}
             onClick={() => setSelectedServerId(s.id)}
           >
-            {initials(s.name)}
+            {s.icon_url ? <img className="rail-server__img" src={s.icon_url} alt="" /> : initials(s.name)}
             {unreadCount > 0 && (
               <span className="rail-unread" aria-label={`${unreadCount} sin leer`}>
                 {unreadCount > 99 ? "99+" : unreadCount}
@@ -1588,6 +1629,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
       )}
       <aside className={`sidebar${mobileSidebarOpen ? " sidebar--open" : ""}`}>
         <div className="sidebar-header">
+          {currentServer && <Avatar name={currentServer.name} size="sm" src={currentServer.icon_url ?? undefined} />}
           <span className="sidebar-title">{currentServer?.name ?? "DSlite"}</span>
           {currentServer?.is_public && <Badge tone="info">Público</Badge>}
           {currentServer?.role && <Badge tone={ROLE_TONE[currentServer.role]}>{ROLE_LABEL[currentServer.role]}</Badge>}
@@ -1600,28 +1642,10 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                 type="button" variant="ghost" size="sm"
                 onClick={() => { setRenameServerName(currentServer.name); setRenameServerPublic(Boolean(currentServer.is_public)); setModalError(null); setRenameServerOpen(true); }}
               >
-                ✏️ Renombrar
+                ⚙️ Configuración
               </Button>
             )}
-            {currentServer.role === "owner" ? (
-              <Button
-                type="button" variant="ghost" size="sm" className="server-actions__danger"
-                onClick={() =>
-                  setConfirm({
-                    title: `¿Borrar “${currentServer.name}”?`,
-                    body: "Se eliminan el servidor y todos sus canales y mensajes, para todos. No se puede deshacer.",
-                    action: async () => {
-                      const remaining = servers.filter((s) => s.id !== currentServer.id);
-                      await api.deleteServer(currentServer.id);
-                      setServers(remaining);
-                      if (selectedServerId === currentServer.id) setSelectedServerId(remaining[0]?.id ?? null);
-                    },
-                  })
-                }
-              >
-                Borrar
-              </Button>
-            ) : (
+            {currentServer.role !== "owner" && (
               <Button
                 type="button" variant="ghost" size="sm" className="server-actions__danger"
                 onClick={() =>
@@ -2392,7 +2416,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
       <Modal
         open={renameServerOpen}
         onClose={() => setRenameServerOpen(false)}
-        title="Renombrar servidor"
+        title="Configuración del servidor"
         footer={
           <>
             <Button type="button" variant="ghost" onClick={() => setRenameServerOpen(false)}>Cancelar</Button>
@@ -2403,6 +2427,32 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
         }
       >
         {modalError && <Alert tone="danger">{modalError}</Alert>}
+        <div className="profile-avatar-row">
+          <Avatar name={currentServer?.name ?? "?"} size="lg" src={currentServer?.icon_url ?? undefined} />
+          <div className="profile-avatar-row__actions">
+            <Button type="button" variant="secondary" size="sm" loading={modalLoading} onClick={() => serverIconInputRef.current?.click()}>
+              🖼️ Subir ícono
+            </Button>
+            {currentServer?.icon_url && (
+              <Button type="button" variant="ghost" size="sm" onClick={() => { void removeServerIcon(); }}>
+                Quitar ícono
+              </Button>
+            )}
+            <p className="modal-hint">Se recorta cuadrado a 256px y se ve en el riel, el buscador y la cabecera.</p>
+          </div>
+          <input
+            ref={serverIconInputRef}
+            type="file"
+            accept="image/*"
+            hidden
+            aria-label="Elegir ícono del servidor"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = "";
+              if (f) void handleServerIconFile(f);
+            }}
+          />
+        </div>
         <Input
           label="Nombre del servidor" requiredMark autoFocus
           value={renameServerName}
@@ -2415,6 +2465,31 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
           checked={renameServerPublic}
           onChange={(e) => setRenameServerPublic(e.target.checked)}
         />
+        {currentServer?.role === "owner" && (
+          <div className="server-settings-danger">
+            <span className="server-settings-danger__title">Zona de peligro</span>
+            <p>Borrar el servidor elimina sus canales, mensajes e ícono para todos. No se puede deshacer.</p>
+            <Button
+              type="button" variant="danger" size="sm"
+              onClick={() => {
+                const srv = currentServer;
+                setRenameServerOpen(false);
+                setConfirm({
+                  title: `¿Borrar “${srv.name}”?`,
+                  body: "Se eliminan el servidor y todos sus canales y mensajes, para todos. No se puede deshacer.",
+                  action: async () => {
+                    const remaining = servers.filter((s) => s.id !== srv.id);
+                    await api.deleteServer(srv.id);
+                    setServers(remaining);
+                    if (selectedServerId === srv.id) setSelectedServerId(remaining[0]?.id ?? null);
+                  },
+                });
+              }}
+            >
+              Borrar servidor
+            </Button>
+          </div>
+        )}
       </Modal>
 
       <Modal
@@ -2706,7 +2781,9 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
         <ul className="discover-list">
           {discoverResults.map((s) => (
             <li key={s.id} className="discover-row">
-              <span className="discover-initials" aria-hidden="true">{initials(s.name)}</span>
+              <span className="discover-initials" aria-hidden="true">
+                {s.icon_url ? <img src={s.icon_url} alt="" /> : initials(s.name)}
+              </span>
               <div className="discover-row__info">
                 <strong>{s.name}</strong>
                 <span>{s.member_count ?? 0} miembro{(s.member_count ?? 0) === 1 ? "" : "s"}</span>
