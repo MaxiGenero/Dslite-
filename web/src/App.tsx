@@ -82,6 +82,8 @@ export default function App() {
     setTheme((t) => (t === "dark" ? "light" : t === "light" ? "winamp" : "dark"));
   }, []);
 
+  const handleThemeChange = useCallback((t: Theme) => setTheme(t), []);
+
   const handleUserUpdated = useCallback((u: User) => {
     const token = getToken();
     if (token) saveSession(token, u);
@@ -92,6 +94,6 @@ export default function App() {
     return <AuthScreen onAuth={handleAuth} theme={theme} onToggleTheme={toggleTheme} />;
   }
   return (
-    <ChatApp user={user} theme={theme} onToggleTheme={toggleTheme} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />
+    <ChatApp user={user} theme={theme} onToggleTheme={toggleTheme} onThemeChange={handleThemeChange} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />
   );
 }

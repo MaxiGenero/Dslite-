@@ -176,12 +176,9 @@ interface ChatAppProps {
   user: User;
   theme: "dark" | "light" | "winamp";
   onToggleTheme: () => void;
+  onThemeChange?: (theme: "dark" | "light" | "winamp") => void;
   onLogout: () => void;
   onUserUpdated?: (user: User) => void;
-}
-
-function nextThemeIcon(theme: ChatAppProps["theme"]): string {
-  return theme === "dark" ? "☀️" : theme === "light" ? "🎛️" : "🌙";
 }
 
 interface TypingUser {
@@ -191,7 +188,7 @@ interface TypingUser {
   until: number;
 }
 
-export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }: ChatAppProps) {
+export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }: ChatAppProps) {
   const [servers, setServers] = useState<Server[]>([]);
   const [selectedServerId, setSelectedServerId] = useState<number | null>(null);
   const [channels, setChannels] = useState<Channel[]>([]);
@@ -2157,29 +2154,11 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
           <button
             type="button"
             className="icon-btn"
-            title="Configuración de sonido"
-            aria-label="Abrir configuración de sonido"
+            title="Configuración"
+            aria-label="Abrir configuración"
             onClick={() => { setAudioSettingsOpen(true); void refreshAudioDevices(); }}
           >
             ⚙️
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            title="Editar tu nombre"
-            aria-label="Editar tu nombre para mostrar"
-            onClick={() => { setProfileName(user.display_name); setProfileColor(user.name_color ?? null); setModalError(null); setProfileOpen(true); }}
-          >
-            ✏️
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={onToggleTheme}
-            title="Cambiar tema"
-            aria-label="Cambiar tema"
-          >
-            {nextThemeIcon(theme)}
           </button>
           <Button type="button" variant="ghost" size="sm" onClick={onLogout} aria-label="Cerrar sesión" title="Cerrar sesión">
             ⏻
@@ -3024,137 +3003,64 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
       </Modal>
 
       <Modal
-        open={profileOpen}
-        onClose={() => setProfileOpen(false)}
-        title="Tu perfil"
-        footer={
-          <>
-            <Button type="button" variant="ghost" onClick={() => setProfileOpen(false)}>Cancelar</Button>
-            <Button type="button" loading={modalLoading} disabled={!profileName.trim()} onClick={() => { void submitProfile(); }}>
-              Guardar
-            </Button>
-          </>
-        }
-      >
-        {modalError && <Alert tone="danger">{modalError}</Alert>}
-        <p className="modal-hint">Tu nombre para mostrar en servidores y mensajes. Tu usuario de acceso sigue siendo <strong>@{user.username}</strong>.</p>
-        <div className="profile-avatar-row">
-          <Avatar name={profileName || user.display_name} size="lg" src={user.avatar_url ?? undefined} />
-          <div className="profile-avatar-row__actions">
-            <Button type="button" variant="secondary" size="sm" loading={modalLoading} onClick={() => avatarInputRef.current?.click()}>
-              📷 Subir foto
-            </Button>
-            {user.avatar_url && (
-              <Button type="button" variant="ghost" size="sm" onClick={() => { void removeAvatar(); }}>
-                Quitar foto
-              </Button>
-            )}
-            <p className="modal-hint">Se recorta cuadrada y se achica a 256px.</p>
-          </div>
-          <input
-            ref={avatarInputRef}
-            type="file"
-            accept="image/*"
-            hidden
-            aria-label="Elegir foto de perfil"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              e.target.value = "";
-              if (f) void handleAvatarFile(f);
-            }}
-          />
-        </div>
-        <Input
-          label="Nombre para mostrar" requiredMark autoFocus
-          value={profileName}
-          onChange={(e) => setProfileName(e.target.value)}
-          onKeyDown={enterSubmits(() => { void submitProfile(); })}
-        />
-        <div>
-          <span className="profile-field-label">Color de tu nombre</span>
-          <div className="color-palette" role="radiogroup" aria-label="Color de tu nombre">
-            <button
-              type="button"
-              className={`color-swatch color-swatch--default${profileColor === null ? " color-swatch--selected" : ""}`}
-              title="Sin color (el del tema)"
-              aria-label="Sin color de nombre"
-              aria-checked={profileColor === null}
-              role="radio"
-              onClick={() => setProfileColor(null)}
-            />
-            {NAME_COLORS.map((c) => (
-              <button
-                key={c.value}
-                type="button"
-                className={`color-swatch${profileColor === c.value ? " color-swatch--selected" : ""}`}
-                style={{ background: c.value }}
-                title={c.label}
-                aria-label={c.label}
-                aria-checked={profileColor === c.value}
-                role="radio"
-                onClick={() => setProfileColor(c.value)}
-              >
-                {profileColor === c.value ? "✓" : ""}
-              </button>
-            ))}
-          </div>
-        </div>
-        <p className="modal-hint">
-          Usuario: <strong>@{user.username}</strong>
-          {user.email
-            ? <> · Email registrado: <strong>{user.email}</strong> (a este mail llegan los links para restablecer la contraseña).</>
-            : <> · Esta cuenta no tiene email cargado: no podrás restablecer la contraseña por mail.</>}
-        </p>
-      </Modal>
-
-      <Modal
-        open={inviteOpen}
-        onClose={() => setInviteOpen(false)}
-        title={`Invitar a 🔊 ${currentChannel?.name ?? "canal de voz"}`}
-        footer={
-          <>
-            <Button type="button" variant="ghost" onClick={() => setInviteOpen(false)}>Cancelar</Button>
-            <Button type="button" disabled={inviteTargetId === null} onClick={() => submitVoiceInvite()}>
-              Enviar invitación
-            </Button>
-          </>
-        }
-      >
-        <p className="modal-hint">Le llega una notificación si está conectado. Al aceptarla se une directo a este canal.</p>
-        <ul className="invite-list">
-          {members.filter((m) => m.id !== user.id).length === 0 && (
-            <li className="invite-empty">No hay otros miembros en este servidor.</li>
-          )}
-          {members.filter((m) => m.id !== user.id).map((m) => {
-            const already = voiceUsers.some((v) => v.channel_id === currentChannel?.id && v.user_id === m.id);
-            return (
-              <li key={m.id}>
-                <button
-                  type="button"
-                  className={`invite-row${inviteTargetId === m.id ? " invite-row--selected" : ""}`}
-                  disabled={already}
-                  aria-pressed={inviteTargetId === m.id}
-                  onClick={() => setInviteTargetId(m.id)}
-                >
-                  <Avatar name={m.display_name} size="sm" src={m.avatar_url ?? undefined} />
-                  <span style={m.name_color ? { color: m.name_color } : undefined}>{m.display_name} <span className="invite-row__handle">@{m.username}</span></span>
-                  {already && <span className="invite-row__already">ya está en el canal</span>}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      </Modal>
-
-      <Modal
         open={audioSettingsOpen}
         onClose={() => setAudioSettingsOpen(false)}
-        title="Configuración de sonido"
+        title="Configuración"
         footer={
           <Button type="button" onClick={() => setAudioSettingsOpen(false)}>Listo</Button>
         }
       >
         <div className="audio-settings">
+          <span className="profile-field-label">Perfil</span>
+          <div className="profile-avatar-row">
+            <Avatar name={user.display_name} size="lg" src={user.avatar_url ?? undefined} />
+            <div className="profile-avatar-row__actions">
+              <Button
+                type="button" variant="secondary" size="sm"
+                onClick={() => {
+                  setProfileName(user.display_name);
+                  setProfileColor(user.name_color ?? null);
+                  setModalError(null);
+                  setProfileOpen(true);
+                }}
+              >
+                ✏️ Editar perfil (foto, nombre y color)
+              </Button>
+              <p className="modal-hint">
+                @{user.username}{user.email ? ` · ${user.email}` : ""}
+              </p>
+            </div>
+          </div>
+
+          <span className="profile-field-label">Apariencia</span>
+          <div className="audio-settings__section" role="radiogroup" aria-label="Tema de la app">
+            <label className="audio-settings__radio">
+              <input
+                type="radio" name="app-theme"
+                checked={theme === "dark"}
+                onChange={() => onThemeChange?.("dark")}
+              />
+              🌙 Oscuro
+            </label>
+            <label className="audio-settings__radio">
+              <input
+                type="radio" name="app-theme"
+                checked={theme === "light"}
+                onChange={() => onThemeChange?.("light")}
+              />
+              ☀️ Claro
+            </label>
+            <label className="audio-settings__radio">
+              <input
+                type="radio" name="app-theme"
+                checked={theme === "winamp"}
+                onChange={() => onThemeChange?.("winamp")}
+              />
+              🎛️ Winamp clásico
+            </label>
+          </div>
+
+          <span className="profile-field-label">Sonido</span>
           <Select
             label="Micrófono"
             options={[
@@ -3339,6 +3245,129 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
           </p>
         </div>
       </Modal>
+      <Modal
+        open={profileOpen}
+        onClose={() => setProfileOpen(false)}
+        title="Tu perfil"
+        footer={
+          <>
+            <Button type="button" variant="ghost" onClick={() => setProfileOpen(false)}>Cancelar</Button>
+            <Button type="button" loading={modalLoading} disabled={!profileName.trim()} onClick={() => { void submitProfile(); }}>
+              Guardar
+            </Button>
+          </>
+        }
+      >
+        {modalError && <Alert tone="danger">{modalError}</Alert>}
+        <p className="modal-hint">Tu nombre para mostrar en servidores y mensajes. Tu usuario de acceso sigue siendo <strong>@{user.username}</strong>.</p>
+        <div className="profile-avatar-row">
+          <Avatar name={profileName || user.display_name} size="lg" src={user.avatar_url ?? undefined} />
+          <div className="profile-avatar-row__actions">
+            <Button type="button" variant="secondary" size="sm" loading={modalLoading} onClick={() => avatarInputRef.current?.click()}>
+              📷 Subir foto
+            </Button>
+            {user.avatar_url && (
+              <Button type="button" variant="ghost" size="sm" onClick={() => { void removeAvatar(); }}>
+                Quitar foto
+              </Button>
+            )}
+            <p className="modal-hint">Se recorta cuadrada y se achica a 256px.</p>
+          </div>
+          <input
+            ref={avatarInputRef}
+            type="file"
+            accept="image/*"
+            hidden
+            aria-label="Elegir foto de perfil"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = "";
+              if (f) void handleAvatarFile(f);
+            }}
+          />
+        </div>
+        <Input
+          label="Nombre para mostrar" requiredMark autoFocus
+          value={profileName}
+          onChange={(e) => setProfileName(e.target.value)}
+          onKeyDown={enterSubmits(() => { void submitProfile(); })}
+        />
+        <div>
+          <span className="profile-field-label">Color de tu nombre</span>
+          <div className="color-palette" role="radiogroup" aria-label="Color de tu nombre">
+            <button
+              type="button"
+              className={`color-swatch color-swatch--default${profileColor === null ? " color-swatch--selected" : ""}`}
+              title="Sin color (el del tema)"
+              aria-label="Sin color de nombre"
+              aria-checked={profileColor === null}
+              role="radio"
+              onClick={() => setProfileColor(null)}
+            />
+            {NAME_COLORS.map((c) => (
+              <button
+                key={c.value}
+                type="button"
+                className={`color-swatch${profileColor === c.value ? " color-swatch--selected" : ""}`}
+                style={{ background: c.value }}
+                title={c.label}
+                aria-label={c.label}
+                aria-checked={profileColor === c.value}
+                role="radio"
+                onClick={() => setProfileColor(c.value)}
+              >
+                {profileColor === c.value ? "✓" : ""}
+              </button>
+            ))}
+          </div>
+        </div>
+        <p className="modal-hint">
+          Usuario: <strong>@{user.username}</strong>
+          {user.email
+            ? <> · Email registrado: <strong>{user.email}</strong> (a este mail llegan los links para restablecer la contraseña).</>
+            : <> · Esta cuenta no tiene email cargado: no podrás restablecer la contraseña por mail.</>}
+        </p>
+      </Modal>
+
+      <Modal
+        open={inviteOpen}
+        onClose={() => setInviteOpen(false)}
+        title={`Invitar a 🔊 ${currentChannel?.name ?? "canal de voz"}`}
+        footer={
+          <>
+            <Button type="button" variant="ghost" onClick={() => setInviteOpen(false)}>Cancelar</Button>
+            <Button type="button" disabled={inviteTargetId === null} onClick={() => submitVoiceInvite()}>
+              Enviar invitación
+            </Button>
+          </>
+        }
+      >
+        <p className="modal-hint">Le llega una notificación si está conectado. Al aceptarla se une directo a este canal.</p>
+        <ul className="invite-list">
+          {members.filter((m) => m.id !== user.id).length === 0 && (
+            <li className="invite-empty">No hay otros miembros en este servidor.</li>
+          )}
+          {members.filter((m) => m.id !== user.id).map((m) => {
+            const already = voiceUsers.some((v) => v.channel_id === currentChannel?.id && v.user_id === m.id);
+            return (
+              <li key={m.id}>
+                <button
+                  type="button"
+                  className={`invite-row${inviteTargetId === m.id ? " invite-row--selected" : ""}`}
+                  disabled={already}
+                  aria-pressed={inviteTargetId === m.id}
+                  onClick={() => setInviteTargetId(m.id)}
+                >
+                  <Avatar name={m.display_name} size="sm" src={m.avatar_url ?? undefined} />
+                  <span style={m.name_color ? { color: m.name_color } : undefined}>{m.display_name} <span className="invite-row__handle">@{m.username}</span></span>
+                  {already && <span className="invite-row__already">ya está en el canal</span>}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </Modal>
+
 
       <Modal
         open={discoverOpen}
