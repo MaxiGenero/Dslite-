@@ -135,9 +135,8 @@ export function clearSession(): void {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getToken();
-  let res: Response;
-  try {
-    res = await fetch(`${apiBase()}${path}`, {
+  const doFetch = () =>
+    fetch(`${apiBase()}${path}`, {
       ...init,
       headers: {
         // Sin body (DELETE/GET) no se manda content-type: Fastify rechaza
@@ -147,8 +146,23 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
         ...init?.headers,
       },
     });
+  let res: Response;
+  try {
+    res = await doFetch();
   } catch {
-    throw new ApiError(0, "No se pudo conectar con la API. ¿Está corriendo en el puerto 3000?");
+    // Corte transitorio (reinicio del servidor, parpadeo de red): un reintento
+    // para los métodos idempotentes antes de mostrar error al usuario.
+    const method = (init?.method || "GET").toUpperCase();
+    if (method === "GET" || method === "PATCH" || method === "DELETE") {
+      await new Promise((r) => setTimeout(r, 900));
+      try {
+        res = await doFetch();
+      } catch {
+        throw new ApiError(0, "No se pudo conectar con el servidor. Revisá tu conexión e intentá de nuevo.");
+      }
+    } else {
+      throw new ApiError(0, "No se pudo conectar con el servidor. Revisá tu conexión e intentá de nuevo.");
+    }
   }
   if (res.status === 204) return undefined as T;
   const data = (await res.json().catch(() => ({}))) as { error?: string };
