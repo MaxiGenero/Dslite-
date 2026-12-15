@@ -2181,8 +2181,8 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
           >
             {nextThemeIcon(theme)}
           </button>
-          <Button type="button" variant="ghost" size="sm" onClick={onLogout} aria-label="Cerrar sesión">
-            Salir
+          <Button type="button" variant="ghost" size="sm" onClick={onLogout} aria-label="Cerrar sesión" title="Cerrar sesión">
+            ⏻
           </Button>
         </div>
       </aside>
