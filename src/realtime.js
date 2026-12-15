@@ -41,6 +41,7 @@ export class RealtimeHub {
           voice: null,
           voiceForcedMute: false,
           yelling: false,
+          speaking: false,
         };
         this.clients.add(client);
 
@@ -109,11 +110,26 @@ export class RealtimeHub {
     else if (msg?.type === "YELL_STOP") this.stopYell(client);
     else if (msg?.type === "SIGNAL") this.forwardSignal(client, msg.data ?? {});
     else if (msg?.type === "TYPING") this.relayTyping(client, msg.data ?? {});
+    else if (msg?.type === "SPEAKING") this.relaySpeaking(client, msg.data ?? {});
     else if (msg?.type === "VOICE_INVITE") this.inviteToVoice(client, msg.data ?? {});
     else if (msg?.type === "DM_CALL") this.relayDmCall(client, msg.data ?? {});
     else if (msg?.type === "DM_SIGNAL") this.relayToUser(client, msg.data?.to_user_id, "DM_SIGNAL", msg.data ?? {});
     else if (msg?.type === "DM_HANGUP") this.relayToUser(client, msg.data?.to_user_id, "DM_ENDED", msg.data ?? {});
     // Tipos desconocidos se ignoran (el gateway es solo de lectura salvo voz).
+  }
+
+  // "Hablando ahora": relay a todo el servidor para que TODOS vean el anillo
+  // de quien habla, sin depender del analizador de audio de cada cliente.
+  relaySpeaking(client, data) {
+    if (!client.voice) return;
+    const serverId = Number(data.server_id);
+    const channelId = Number(data.channel_id);
+    if (serverId !== client.voice.serverId || channelId !== client.voice.channelId) return;
+    client.speaking = Boolean(data.speaking);
+    this.broadcast(serverId, "SPEAKING", {
+      user_id: client.userId, client_id: client.clientId,
+      server_id: serverId, channel_id: channelId, speaking: client.speaking,
+    });
   }
 
   // "Escribiendo…": relay efímero a los miembros del servidor (sin persistir).
@@ -214,6 +230,13 @@ export class RealtimeHub {
 
   leaveVoice(client) {
     if (!client.voice) return;
+    if (client.speaking) {
+      client.speaking = false;
+      this.broadcast(client.voice.serverId, "SPEAKING", {
+        user_id: client.userId, client_id: client.clientId,
+        server_id: client.voice.serverId, channel_id: client.voice.channelId, speaking: false,
+      });
+    }
     if (client.yelling) {
       client.yelling = false;
       this.broadcast(client.voice.serverId, "YELL_STATE", {

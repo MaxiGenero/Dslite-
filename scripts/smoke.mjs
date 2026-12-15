@@ -489,6 +489,39 @@ admWs15.close();
 yelWs.close();
 noWs.close();
 
+console.log("16) Indicador de habla visible para todo el servidor (SPEAKING)");
+const own16Events = [];
+const ownWs16 = await openSocket(ownU.data.token, own16Events);
+const usr16Events = [];
+const usrWs16 = await openSocket(usrU.data.token, usr16Events);
+const usr16ClientId = usr16Events[0]?.data?.client_id;
+for (const sock of [ownWs16, usrWs16]) {
+  sock.send(JSON.stringify({ type: "VOICE_JOIN", data: { server_id: srv14.data.id, channel_id: vch1.data.id } }));
+}
+await new Promise((r) => setTimeout(r, 350));
+
+usrWs16.send(JSON.stringify({ type: "SPEAKING", data: { server_id: srv14.data.id, channel_id: vch1.data.id, speaking: true } }));
+await new Promise((r) => setTimeout(r, 300));
+assert(
+  own16Events.some((e) => e.type === "SPEAKING" && e.data.client_id === usr16ClientId && e.data.speaking === true),
+  "el resto del servidor ve que el usuario esta hablando",
+);
+const speakingCount = own16Events.filter((e) => e.type === "SPEAKING" && e.data.speaking === true).length;
+usrWs16.send(JSON.stringify({ type: "SPEAKING", data: { server_id: srv14.data.id, channel_id: vch2.data.id, speaking: true } }));
+await new Promise((r) => setTimeout(r, 300));
+assert(
+  own16Events.filter((e) => e.type === "SPEAKING" && e.data.speaking === true).length === speakingCount,
+  "SPEAKING con canal incorrecto no se difunde",
+);
+usrWs16.send(JSON.stringify({ type: "SPEAKING", data: { server_id: srv14.data.id, channel_id: vch1.data.id, speaking: false } }));
+await new Promise((r) => setTimeout(r, 300));
+assert(
+  own16Events.some((e) => e.type === "SPEAKING" && e.data.client_id === usr16ClientId && e.data.speaking === false),
+  "al dejar de hablar se apaga para todos",
+);
+ownWs16.close();
+usrWs16.close();
+
 outWs.close();
 anaWs.close();
 ws.close();

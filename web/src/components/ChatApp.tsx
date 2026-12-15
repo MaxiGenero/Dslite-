@@ -213,6 +213,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [deafened, setDeafened] = useState(false);
   const [speaking, setSpeaking] = useState<Record<string, boolean>>({});
+  const [speakingUsers, setSpeakingUsers] = useState<Record<string, boolean>>({});
   const [pttHeld, setPttHeld] = useState(false);
   const [capturingKey, setCapturingKey] = useState<"mute" | "ptt" | "yell-toggle" | "yell-ptt" | null>(null);
   const [yellToggleOn, setYellToggleOn] = useState(false);
@@ -290,6 +291,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const lastTypingSentRef = useRef(0);
   const analysersRef = useRef<Map<string, AnalyserNode>>(new Map());
   const lastSpokeRef = useRef<Map<string, number>>(new Map());
+  const ownSpeakingSentRef = useRef(false);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const dmCallRef = useRef<DmCall | null>(null);
   const dmStreamRef = useRef<MediaStream | null>(null);
@@ -678,6 +680,10 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     closeAllPeers();
     localStreamRef.current?.getTracks().forEach((track) => track.stop());
     localStreamRef.current = null;
+    if (ownSpeakingSentRef.current && joinedVoiceRef.current) {
+      ownSpeakingSentRef.current = false;
+      sendWs("SPEAKING", { server_id: joinedVoiceRef.current.serverId, channel_id: joinedVoiceRef.current.channelId, speaking: false });
+    }
     if (joinedVoiceRef.current) sendWs("VOICE_LEAVE", {});
     joinedVoiceRef.current = null;
     setJoinedVoiceId(null);
@@ -1142,6 +1148,16 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
         const same = keys.length === Object.keys(prev).length && keys.every((k) => prev[k] === next[k]);
         return same ? prev : next;
       });
+      // Avisar a todo el servidor cuando empiezo/termino de hablar: así el
+      // anillo se ve igual para todos, sin depender del analizador local.
+      const ownNow = !!next["me"];
+      if (ownNow !== ownSpeakingSentRef.current) {
+        ownSpeakingSentRef.current = ownNow;
+        const joined = joinedVoiceRef.current;
+        if (joined) {
+          sendWs("SPEAKING", { server_id: joined.serverId, channel_id: joined.channelId, speaking: ownNow });
+        }
+      }
     }, 160);
     return () => clearInterval(id);
   }, [joinedVoiceId, dmCall?.callId]);
@@ -1501,6 +1517,11 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             });
             break;
           }
+          case "SPEAKING": {
+            const d = data as { user_id: number; client_id: number; speaking: boolean };
+            setSpeakingUsers((prev) => ({ ...prev, [peerKey(d.user_id, d.client_id)]: d.speaking }));
+            break;
+          }
           case "VOICE_STATE": {
             const d = data as { user_id: number; client_id: number; server_id: number; channel_id: number; joined: boolean };
             if (d.server_id !== selectedServerIdRef.current) {
@@ -1518,6 +1539,13 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             } else {
               setVoiceUsers((prev) => prev.filter((v) => v.client_id !== d.client_id));
               closePeer(peerKey(d.user_id, d.client_id));
+              setSpeakingUsers((prev) => {
+                const k = peerKey(d.user_id, d.client_id);
+                if (!(k in prev)) return prev;
+                const next = { ...prev };
+                delete next[k];
+                return next;
+              });
             }
             break;
           }
@@ -2112,9 +2140,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                       return (
                         <li
                           key={v.client_id}
-                          className={`voice-users__row${speaking[v.client_id === myClientIdRef.current ? "me" : peerKey(v.user_id, v.client_id)] ? " voice-users__row--speaking" : ""}`}
+                          className={`voice-users__row${(speaking[v.client_id === myClientIdRef.current ? "me" : peerKey(v.user_id, v.client_id)] || !!speakingUsers[peerKey(v.user_id, v.client_id)]) ? " voice-users__row--speaking" : ""}`}
                         >
-                          <span className={`avatar-wrap${speaking[v.client_id === myClientIdRef.current ? "me" : peerKey(v.user_id, v.client_id)] ? " avatar-wrap--speaking" : ""}`}>
+                          <span className={`avatar-wrap${(speaking[v.client_id === myClientIdRef.current ? "me" : peerKey(v.user_id, v.client_id)] || !!speakingUsers[peerKey(v.user_id, v.client_id)]) ? " avatar-wrap--speaking" : ""}`}>
                             <Avatar name={member?.display_name ?? `Usuario ${v.user_id}`} size="sm" src={member?.avatar_url ?? undefined} />
                           </span>
                           {remoteVideos[peerKey(v.user_id, v.client_id)] && (
@@ -2232,7 +2260,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
               {voiceUsers.filter((v) => v.channel_id === currentChannel.id).map((v) => {
                 const member = members.find((m) => m.id === v.user_id);
                 const isMe = v.client_id === myClientIdRef.current;
-                const isSpeaking = speaking[isMe ? "me" : peerKey(v.user_id, v.client_id)];
+                const isSpeaking = speaking[isMe ? "me" : peerKey(v.user_id, v.client_id)] || !!speakingUsers[peerKey(v.user_id, v.client_id)];
                 // Solo si yo también estoy en este canal tengo conexión con el otro.
                 const link = !isMe && joinedVoiceId === currentChannel.id && v.user_id !== user.id
                   ? peerStatus[peerKey(v.user_id, v.client_id)] ?? "new"
@@ -2341,7 +2369,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                       ref={(el) => { if (el && el.srcObject !== focusedStream) el.srcObject = focusedStream; }}
                     />
                     <div className="voice-stage__bar">
-                      <span className={`avatar-wrap${focusedShareKey && speaking[focusedShareKey === "me" ? "me" : focusedShareKey] ? " avatar-wrap--speaking" : ""}`}>
+                      <span className={`avatar-wrap${focusedShareKey && (speaking[focusedShareKey === "me" ? "me" : focusedShareKey] || !!speakingUsers[focusedShareKey]) ? " avatar-wrap--speaking" : ""}`}>
                         <Avatar name={focusedName} size="sm" src={focusedAvatar ?? undefined} />
                       </span>
                       <span style={focusedColor ? { color: focusedColor } : undefined}>{focusedName}</span>
@@ -2385,7 +2413,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                     {visibleRemoteShares.map(([key, stream]) => {
                       const owner = members.find((m) => m.id === Number(key.split(":")[0]));
                       return (
-                        <div key={key} className={`voice-video-tile${speaking[key] ? " voice-video-tile--speaking" : ""}`}>
+                        <div key={key} className={`voice-video-tile${(speaking[key] || !!speakingUsers[key]) ? " voice-video-tile--speaking" : ""}`}>
                           <button
                             type="button" className="voice-video-tile__main" title="Ver en grande"
                             onClick={() => setWatchingKey(key)}
