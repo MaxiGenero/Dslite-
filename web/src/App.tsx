@@ -5,12 +5,12 @@ import { ApiError, api, clearSession, getSavedUser, getToken, saveSession, type 
 
 const THEME_KEY = "dslite.theme";
 
-export type Theme = "dark" | "light" | "winamp";
+export type Theme = "dark" | "light" | "winamp" | "robrun";
 
 function initialTheme(): Theme {
   // Migra la preferencia guardada con la clave vieja (pre-renombre a DSlite).
   const saved = localStorage.getItem(THEME_KEY) ?? localStorage.getItem("discord-lite.theme");
-  return saved === "dark" || saved === "light" ? saved : "winamp";
+  return saved === "dark" || saved === "light" || saved === "robrun" ? saved : "winamp";
 }
 
 export default function App() {
@@ -79,7 +79,7 @@ export default function App() {
   }, []);
 
   const toggleTheme = useCallback(() => {
-    setTheme((t) => (t === "dark" ? "light" : t === "light" ? "winamp" : "dark"));
+    setTheme((t) => (t === "dark" ? "light" : t === "light" ? "winamp" : t === "winamp" ? "robrun" : "dark"));
   }, []);
 
   const handleThemeChange = useCallback((t: Theme) => setTheme(t), []);

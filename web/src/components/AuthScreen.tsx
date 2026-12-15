@@ -4,12 +4,12 @@ import { ApiError, api, type User } from "../api";
 
 interface AuthScreenProps {
   onAuth: (user: User, token: string) => void;
-  theme: "dark" | "light" | "winamp";
+  theme: "dark" | "light" | "winamp" | "robrun";
   onToggleTheme: () => void;
 }
 
 function nextThemeIcon(theme: AuthScreenProps["theme"]): string {
-  return theme === "dark" ? "☀️" : theme === "light" ? "🎛️" : "🌙";
+  return theme === "dark" ? "☀️" : theme === "light" ? "🎛️" : theme === "winamp" ? "🚓" : "🌙";
 }
 
 type Mode = "login" | "register" | "forgot" | "reset";

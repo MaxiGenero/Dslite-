@@ -1096,6 +1096,199 @@
 }
 [data-theme="winamp"] ::selection { background: #5c5c5c; color: #fff; }
 
+/* ════════════════════════════════════════════════════════════════════════
+   TEMA ROBRUN (inspirado en ROB RUN — atraco urbano de KEFIR): asfalto
+   oscuro, verde oliva militar, blanco hueso, rojo sirena. Tipografías
+   pesadas itálicas como el logo, texturas de concreto/camuflaje.
+   ════════════════════════════════════════════════════════════════════════ */
+
+[data-theme="robrun"] {
+  --ds-color-brand-50: #fdecea;
+  --ds-color-brand-100: #fbd5cf;
+  --ds-color-brand-200: #f7a99b;
+  --ds-color-brand-300: #f27d68;
+  --ds-color-brand-400: #ee5238;
+  --ds-color-brand-500: #e8321e;
+  --ds-color-brand-600: #c22412;
+  --ds-color-brand-700: #9c1c0e;
+  --ds-color-brand-800: #741508;
+  --ds-color-brand-900: #4d0d04;
+
+  --ds-color-success: #9ccc65;
+  --ds-color-success-bg: #1d2b12;
+  --ds-color-success-border: #3d5a22;
+  --ds-color-warning: #ffb020;
+  --ds-color-warning-bg: #2b1f08;
+  --ds-color-warning-border: #7a5a14;
+  --ds-color-danger: #ff6b57;
+  --ds-color-danger-bg: #2b100c;
+  --ds-color-danger-border: #7a2a1c;
+  --ds-color-info: #a3b18a;
+  --ds-color-info-bg: #232b1a;
+  --ds-color-info-border: #43512e;
+
+  --ds-color-bg: #141311;
+  --ds-color-bg-subtle: #1e1c18;
+  --ds-color-surface: #24221d;
+  --ds-color-surface-hover: #2e2a24;
+  --ds-color-surface-active: #3a352c;
+  --ds-color-overlay: rgb(0 0 0 / 0.72);
+
+  --ds-color-border: #0b0a09;
+  --ds-color-border-strong: #554e40;
+  --ds-color-divider: #2a2721;
+
+  --ds-color-text-primary: #f0e9dc;
+  --ds-color-text-secondary: #b8ad99;
+  --ds-color-text-muted: #8a7f68;
+  --ds-color-text-inverse: #ffffff;
+  --ds-color-text-brand: #ff6a4d;
+  --ds-color-text-disabled: #6b6353;
+  --ds-color-focus-ring: rgb(232 50 30 / 0.5);
+
+  --ds-font-sans: Tahoma, "Segoe UI", Verdana, sans-serif;
+  --ds-radius-sm: 2px;
+  --ds-radius-md: 3px;
+  --ds-radius-lg: 4px;
+  --ds-radius-full: 9999px;
+}
+
+/* Paneles: concreto con vetas diagonales + luz superior */
+[data-theme="robrun"] .server-rail,
+[data-theme="robrun"] .sidebar,
+[data-theme="robrun"] .members,
+[data-theme="robrun"] .user-bar,
+[data-theme="robrun"] .composer {
+  background:
+    repeating-linear-gradient(45deg, rgb(255 255 255 / 0.025) 0 6px, transparent 6px 12px),
+    linear-gradient(180deg, #26231e, #1a1815);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.07), inset 0 -1px 0 rgb(0 0 0 / 0.6);
+}
+
+[data-theme="robrun"] .sidebar-header,
+[data-theme="robrun"] .main-header {
+  background: linear-gradient(180deg, #2e2a24, #1c1a17);
+  border-bottom: 2px solid #0b0a09;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.1);
+}
+
+/* Títulos: itálica pesada como el logo ROB RUN */
+[data-theme="robrun"] .sidebar-title,
+[data-theme="robrun"] .main-header__channel,
+[data-theme="robrun"] .auth-brand h1,
+[data-theme="robrun"] .ds-modal__title {
+  font-family: "Arial Black", Tahoma, "Segoe UI", sans-serif;
+  font-style: italic;
+  font-weight: 900;
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+}
+[data-theme="robrun"] .message__author {
+  font-family: "Arial Black", Tahoma, sans-serif;
+  font-style: italic;
+  font-weight: 900;
+  color: var(--ds-color-text-primary);
+}
+
+/* Botones duros estilo equipo militar, con sombra seca inferior */
+[data-theme="robrun"] .ds-btn {
+  font-style: italic;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  border: 2px solid #0b0a09;
+  border-radius: 3px;
+  box-shadow: 0 3px 0 #0b0a09;
+}
+[data-theme="robrun"] .ds-btn:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 #0b0a09;
+}
+[data-theme="robrun"] .ds-btn--primary {
+  background: linear-gradient(180deg, #f0442a, #c22412);
+  color: #fff;
+}
+[data-theme="robrun"] .ds-btn--secondary,
+[data-theme="robrun"] .ds-btn--outline,
+[data-theme="robrun"] .ds-btn--ghost {
+  background: linear-gradient(180deg, #4a453a, #33302a);
+  color: var(--ds-color-text-primary);
+}
+[data-theme="robrun"] .ds-badge {
+  font-style: italic;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  border: 1px solid #0b0a09;
+  border-radius: 2px;
+  box-shadow: 0 2px 0 #0b0a09;
+}
+
+/* Campos hundidos oscuros */
+[data-theme="robrun"] .ds-input,
+[data-theme="robrun"] .ds-select,
+[data-theme="robrun"] .composer__input,
+[data-theme="robrun"] .message__edit-input {
+  background: #171512;
+  color: var(--ds-color-text-primary);
+  border: 2px solid #0b0a09;
+  box-shadow: inset 0 2px 5px rgb(0 0 0 / 0.75);
+}
+[data-theme="robrun"] .ds-input::placeholder,
+[data-theme="robrun"] .composer__input::placeholder { color: #6f6650; }
+
+/* Zona de mensajes: asfalto con textura diagonal */
+[data-theme="robrun"] .messages {
+  background:
+    repeating-linear-gradient(135deg, rgb(255 255 255 / 0.02) 0 8px, transparent 8px 16px),
+    linear-gradient(180deg, #121110, #181614);
+  box-shadow: inset 0 0 30px rgb(0 0 0 / 0.8);
+}
+
+/* Canal activo: oliva militar con filete rojo sirena */
+[data-theme="robrun"] .channel-row--active {
+  background: linear-gradient(180deg, #5c6a44, #424d31);
+  color: #f5f1e6;
+  box-shadow: inset 3px 0 0 #e8321e, inset 0 1px 0 rgb(255 255 255 / 0.15);
+}
+[data-theme="robrun"] .channel-row--active .channel-name { color: #f5f1e6; }
+
+/* Riel: servidor activo rojo sirena */
+[data-theme="robrun"] .rail-server--active {
+  background: linear-gradient(180deg, #e8321e, #b91f0e);
+  color: #fff;
+  border: 2px solid #0b0a09;
+  box-shadow: 0 3px 0 #0b0a09;
+}
+[data-theme="robrun"] .rail-server--active::before { background: #f0e9dc; }
+
+/* Modales y tarjetas: marco pesado, cabecera oscura */
+[data-theme="robrun"] .ds-modal,
+[data-theme="robrun"] .ds-card {
+  border: 2px solid #0b0a09;
+  box-shadow: 0 8px 0 rgb(0 0 0 / 0.45);
+}
+[data-theme="robrun"] .ds-modal__header {
+  background: linear-gradient(180deg, #2e2a24, #1c1a17);
+  border-bottom: 2px solid #0b0a09;
+}
+[data-theme="robrun"] .toast,
+[data-theme="robrun"] .dm-call {
+  border: 2px solid #0b0a09;
+  box-shadow: 0 5px 0 rgb(0 0 0 / 0.5);
+}
+
+/* Scrollbars: riel oscuro, thumb oliva con borde negro */
+[data-theme="robrun"] ::-webkit-scrollbar { width: 12px; height: 12px; }
+[data-theme="robrun"] ::-webkit-scrollbar-track { background: #141311; }
+[data-theme="robrun"] ::-webkit-scrollbar-thumb {
+  background: linear-gradient(90deg, #5a6248, #3a4130);
+  border: 2px solid #0b0a09;
+  border-radius: 2px;
+}
+[data-theme="robrun"] ::selection { background: #e8321e; color: #fff; }
+[data-theme="robrun"] .auth-logo { box-shadow: 0 5px 0 #0b0a09; }
+
 /* ── Configuración de sonido ───────────────────────────────────────────── */
 
 .audio-settings { display: flex; flex-direction: column; gap: var(--ds-space-3); }

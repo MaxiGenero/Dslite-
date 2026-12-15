@@ -174,9 +174,9 @@ function formatDay(raw: string): string {
 
 interface ChatAppProps {
   user: User;
-  theme: "dark" | "light" | "winamp";
+  theme: "dark" | "light" | "winamp" | "robrun";
   onToggleTheme: () => void;
-  onThemeChange?: (theme: "dark" | "light" | "winamp") => void;
+  onThemeChange?: (theme: "dark" | "light" | "winamp" | "robrun") => void;
   onLogout: () => void;
   onUserUpdated?: (user: User) => void;
 }
@@ -3057,6 +3057,14 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                 onChange={() => onThemeChange?.("winamp")}
               />
               🎛️ Winamp clásico
+            </label>
+            <label className="audio-settings__radio">
+              <input
+                type="radio" name="app-theme"
+                checked={theme === "robrun"}
+                onChange={() => onThemeChange?.("robrun")}
+              />
+              🚓 RobRun (atraco urbano)
             </label>
           </div>
 
