@@ -2259,7 +2259,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                     className={`voice-lobby__user${isSpeaking ? " voice-lobby__user--speaking" : ""}`}
                   >
                     <Avatar name={member?.display_name ?? `Usuario ${v.user_id}`} size="md" src={member?.avatar_url ?? undefined} />
-                    <span style={member?.name_color ? { color: member.name_color } : undefined}>
+                    <span className="voice-lobby__user-name" style={member?.name_color ? { color: member.name_color } : undefined}>
                       {member?.display_name ?? member?.username ?? `Usuario ${v.user_id}`}
                       {isMe ? " (vos)" : ""}
                     </span>
