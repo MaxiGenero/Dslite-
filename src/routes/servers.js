@@ -158,6 +158,22 @@ export function serverRoutes(app, hub) {
     return reply.send({ server_id: id, user_id: userId, role: newRole });
   });
 
+  // Permiso de yell por servidor (owner/admin lo otorgan; owner/admin lo tienen siempre).
+  app.patch("/servers/:id/members/:userId/yell", { preHandler: authenticate }, async (request, reply) => {
+    const id = parseId(request.params.id, "server id");
+    const userId = parseId(request.params.userId, "user id");
+    requireServerAdmin(request, id);
+    const targetRole = memberRole(id, userId);
+    if (!targetRole) throw httpError(404, "El usuario no es miembro");
+    if (targetRole === "owner") throw httpError(403, "El propietario ya puede usar yell siempre");
+    if (typeof request.body?.can_yell !== "boolean") throw httpError(400, "can_yell debe ser boolean");
+    db.prepare("UPDATE server_members SET can_yell = ? WHERE server_id = ? AND user_id = ?")
+      .run(request.body.can_yell ? 1 : 0, id, userId);
+    const canYell = targetRole === "admin" || request.body.can_yell;
+    hub.broadcast(id, "SERVER_MEMBER_UPDATE", { server_id: id, user_id: userId, role: targetRole, can_yell: canYell });
+    return reply.send({ server_id: id, user_id: userId, can_yell: canYell });
+  });
+
   // Mover a un usuario de canal de voz (owner/admin; al propietario solo el owner).
   app.post("/servers/:id/members/:userId/move-voice", { preHandler: authenticate }, async (request, reply) => {
     const id = parseId(request.params.id, "server id");
@@ -204,12 +220,17 @@ export function serverRoutes(app, hub) {
     requireServerMember(request, id);
     const rows = db
       .prepare(
-        `SELECT u.id, u.username, u.display_name, u.avatar_url, u.name_color, u.created_at, m.role, m.joined_at
+        `SELECT u.id, u.username, u.display_name, u.avatar_url, u.name_color, u.created_at, m.role, m.can_yell, m.joined_at
          FROM server_members m JOIN users u ON u.id = m.user_id
          WHERE m.server_id = ? ORDER BY m.joined_at`,
       )
       .all(id);
-    return rows.map((r) => ({ ...presentUser(r), role: r.role, joined_at: r.joined_at }));
+    return rows.map((r) => ({
+      ...presentUser(r),
+      role: r.role,
+      can_yell: r.role === "owner" || r.role === "admin" || Boolean(r.can_yell),
+      joined_at: r.joined_at,
+    }));
   });
 
   // Unirse a un servidor público sin invitación.

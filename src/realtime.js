@@ -10,7 +10,7 @@
 // el mismo canal de voz. Cada pestaña/dispositivo es un client_id distinto.
 import { WebSocketServer, WebSocket } from "ws";
 import { verifyToken } from "./auth.js";
-import { memberRole, q, serverIdsOf } from "./db.js";
+import { db, memberRole, q, serverIdsOf } from "./db.js";
 
 export class RealtimeHub {
   constructor() {
@@ -40,6 +40,7 @@ export class RealtimeHub {
           serverIds: new Set(serverIdsOf(payload.sub)),
           voice: null,
           voiceForcedMute: false,
+          yelling: false,
         };
         this.clients.add(client);
 
@@ -104,6 +105,8 @@ export class RealtimeHub {
     try { msg = JSON.parse(String(raw)); } catch { return; }
     if (msg?.type === "VOICE_JOIN") this.joinVoice(client, msg.data ?? {});
     else if (msg?.type === "VOICE_LEAVE") this.leaveVoice(client);
+    else if (msg?.type === "YELL_START") this.startYell(client, msg.data ?? {});
+    else if (msg?.type === "YELL_STOP") this.stopYell(client);
     else if (msg?.type === "SIGNAL") this.forwardSignal(client, msg.data ?? {});
     else if (msg?.type === "TYPING") this.relayTyping(client, msg.data ?? {});
     else if (msg?.type === "VOICE_INVITE") this.inviteToVoice(client, msg.data ?? {});
@@ -163,10 +166,61 @@ export class RealtimeHub {
       user_id: client.userId, client_id: client.clientId,
       server_id: serverId, channel_id: channelId, joined: true,
     });
+    // Si alguien está gritando (yell) en otro canal, se entera del nuevo usuario
+    // para conectarle audio también a él.
+    for (const other of this.clients) {
+      if (other !== client && other.yelling && other.voice?.serverId === serverId) {
+        this.send(other, "YELL_PEER_JOINED", {
+          user_id: client.userId, client_id: client.clientId, server_id: serverId, channel_id: channelId,
+        });
+      }
+    }
+  }
+
+  // Yell: el cliente pide gritar a todos los canales de voz del servidor.
+  // El hub valida membresía/permiso y le pasa la lista de pares; el audio
+  // sigue siendo peer-to-peer (el que grita abre una conexión por par).
+  startYell(client, data) {
+    const serverId = Number(data?.server_id);
+    if (!client.voice || client.voice.serverId !== serverId) {
+      return this.send(client, "YELL_ERROR", { message: "Unite a un canal de voz para usar yell." });
+    }
+    const role = memberRole(serverId, client.userId);
+    const row = db.prepare("SELECT can_yell FROM server_members WHERE server_id = ? AND user_id = ?").get(serverId, client.userId);
+    if (role !== "owner" && role !== "admin" && !row?.can_yell) {
+      return this.send(client, "YELL_ERROR", { message: "No tenés permiso de yell en este servidor. Pedile a un administrador que te lo active." });
+    }
+    client.yelling = true;
+    const peers = [...this.clients]
+      .filter((c) => c !== client && c.voice?.serverId === serverId)
+      .map((c) => ({ user_id: c.userId, client_id: c.clientId, channel_id: c.voice.channelId }));
+    this.send(client, "YELL_PEERS", { server_id: serverId, channel_id: client.voice.channelId, peers });
+    this.broadcast(serverId, "YELL_STATE", {
+      user_id: client.userId, client_id: client.clientId,
+      server_id: serverId, channel_id: client.voice.channelId, yelling: true,
+    });
+  }
+
+  stopYell(client) {
+    if (!client.yelling) return;
+    client.yelling = false;
+    if (client.voice) {
+      this.broadcast(client.voice.serverId, "YELL_STATE", {
+        user_id: client.userId, client_id: client.clientId,
+        server_id: client.voice.serverId, channel_id: client.voice.channelId, yelling: false,
+      });
+    }
   }
 
   leaveVoice(client) {
     if (!client.voice) return;
+    if (client.yelling) {
+      client.yelling = false;
+      this.broadcast(client.voice.serverId, "YELL_STATE", {
+        user_id: client.userId, client_id: client.clientId,
+        server_id: client.voice.serverId, channel_id: client.voice.channelId, yelling: false,
+      });
+    }
     const { serverId, channelId } = client.voice;
     client.voice = null;
     this.broadcast(serverId, "VOICE_STATE", {
@@ -288,10 +342,13 @@ export class RealtimeHub {
 
   forwardSignal(client, data) {
     if (!client.voice) return;
-    if (!["offer", "answer", "ice"].includes(data.kind) || data.payload === undefined) return;
+    if (!["offer", "answer", "ice", "yell-end"].includes(data.kind) || data.payload === undefined) return;
     const target = this.clientById(Number(data.to_client_id));
     if (!target || target === client || !target.voice) return;
-    if (target.voice.serverId !== client.voice.serverId || target.voice.channelId !== client.voice.channelId) return;
+    if (target.voice.serverId !== client.voice.serverId) return;
+    const sameChannel = target.voice.channelId === client.voice.channelId;
+    // Entre canales solo pasa señalización si alguien está gritando (yell).
+    if (!sameChannel && !client.yelling && !target.yelling) return;
     this.send(target, "SIGNAL", {
       from_user_id: client.userId,
       from_client_id: client.clientId,

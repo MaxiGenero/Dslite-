@@ -83,6 +83,9 @@ if (!db.prepare("PRAGMA table_info(servers)").all().some((c) => c.name === "is_p
 if (!db.prepare("PRAGMA table_info(servers)").all().some((c) => c.name === "icon_url")) {
   db.exec("ALTER TABLE servers ADD COLUMN icon_url TEXT");
 }
+if (!db.prepare("PRAGMA table_info(server_members)").all().some((c) => c.name === "can_yell")) {
+  db.exec("ALTER TABLE server_members ADD COLUMN can_yell INTEGER NOT NULL DEFAULT 0");
+}
 // Migraciones para bases ya creadas.
 if (!db.prepare("PRAGMA table_info(users)").all().some((c) => c.name === "email")) {
   db.exec("ALTER TABLE users ADD COLUMN email TEXT");

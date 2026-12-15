@@ -21,7 +21,7 @@ interface VoiceUser {
   channel_id: number;
 }
 
-type SignalKind = "offer" | "answer" | "ice";
+type SignalKind = "offer" | "answer" | "ice" | "yell-end";
 
 interface SignalData {
   from_user_id: number;
@@ -67,6 +67,8 @@ interface AudioSettings {
   pttEnabled: boolean; // push-to-talk en vez de micrófono abierto
   muteKey: string; // combo tipo "Control+Shift+M" ("" = sin atajo)
   pttKey: string; // combo para hablar manteniéndola pulsada
+  yellToggleKey: string; // combo toggle de yell ("" = sin asignar)
+  yellPttKey: string; // combo de yell pulsante (mantener)
 }
 
 const AUDIO_KEY = "dslite.audio";
@@ -81,6 +83,8 @@ const DEFAULT_AUDIO: AudioSettings = {
   pttEnabled: false,
   muteKey: "",
   pttKey: "V",
+  yellToggleKey: "",
+  yellPttKey: "B",
 };
 
 function comboFromEvent(e: globalThis.KeyboardEvent): string | null {
@@ -213,7 +217,11 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   const [deafened, setDeafened] = useState(false);
   const [speaking, setSpeaking] = useState<Record<string, boolean>>({});
   const [pttHeld, setPttHeld] = useState(false);
-  const [capturingKey, setCapturingKey] = useState<"mute" | "ptt" | null>(null);
+  const [capturingKey, setCapturingKey] = useState<"mute" | "ptt" | "yell-toggle" | "yell-ptt" | null>(null);
+  const [yellToggleOn, setYellToggleOn] = useState(false);
+  const [yellHeld, setYellHeld] = useState(false);
+  const [yellActive, setYellActive] = useState(false);
+  const [yellUsers, setYellUsers] = useState<Record<string, boolean>>({});
   const [hiddenShares, setHiddenShares] = useState<Record<string, boolean>>({});
   const [forcedMute, setForcedMute] = useState(false);
   const [mutedPeers, setMutedPeers] = useState<Record<string, boolean>>({});
@@ -292,6 +300,8 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   const pendingDmIceRef = useRef<unknown[]>([]);
   const screenStreamRef = useRef<MediaStream | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const voiceUsersRef = useRef<VoiceUser[]>([]);
+  const yellActiveRef = useRef(false);
   const micAudioSeenRef = useRef<Set<string>>(new Set());
   const voiceMicChainRef = useRef<{ stream: MediaStream; gain: GainNode } | null>(null);
   const dmMicChainRef = useRef<{ stream: MediaStream; gain: GainNode } | null>(null);
@@ -300,10 +310,13 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
 
   useEffect(() => { selectedServerIdRef.current = selectedServerId; }, [selectedServerId]);
   useEffect(() => { selectedChannelIdRef.current = selectedChannelId; }, [selectedChannelId]);
+  useEffect(() => { voiceUsersRef.current = voiceUsers; }, [voiceUsers]);
 
   const currentServer = servers.find((s) => s.id === selectedServerId) ?? null;
   const currentChannel = channels.find((c) => c.id === selectedChannelId) ?? null;
   const canManage = currentServer?.role === "owner" || currentServer?.role === "admin";
+  const selfMember = members.find((m) => m.id === user.id);
+  const canYell = currentServer?.role === "owner" || currentServer?.role === "admin" || !!selfMember?.can_yell;
 
   const typingHere = typingUsers.filter((u) => u.channel_id === selectedChannelId);
   const typingNames = [...new Set(typingHere.map((u) => members.find((m) => m.id === u.user_id)?.display_name ?? "Alguien"))];
@@ -507,7 +520,12 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     setWatchingKey((prev) => (prev === key ? null : prev));
   }
 
-  function createPeerConnection(userId: number, clientId: number, initiator: boolean): RTCPeerConnection {
+  function createPeerConnection(
+    userId: number,
+    clientId: number,
+    initiator: boolean,
+    opts?: { sendMic?: boolean },
+  ): RTCPeerConnection {
     const key = peerKey(userId, clientId);
     const existing = peersRef.current.get(key);
     if (existing) return existing;
@@ -602,7 +620,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     };
 
     const stream = voiceMicChainRef.current?.stream ?? localStreamRef.current;
-    if (stream) stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+    if (stream && opts?.sendMic !== false) stream.getTracks().forEach((track) => pc.addTrack(track, stream));
     else if (initiator) pc.addTransceiver("audio", { direction: "recvonly" }); // igual quiero escuchar
     attachScreenTracks(pc);
     // Agregar pistas dispara onnegotiationneeded: quien recién entró (initiator)
@@ -613,11 +631,21 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   async function handleSignal(d: SignalData) {
     if (!joinedVoiceRef.current) return;
     const key = peerKey(d.from_user_id, d.from_client_id);
+    if (d.kind === "yell-end") {
+      closePeer(key);
+      return;
+    }
     try {
       if (d.kind === "offer" || d.kind === "answer") {
         const description = d.payload as RTCSessionDescriptionInit;
+        // Oferta desde otro canal = alguien gritando (yell): conecto solo
+        // para escucharlo, sin enviarle mi micrófono por esta conexión.
+        const senderPresence = voiceUsersRef.current.find((v) => v.client_id === d.from_client_id);
+        const crossChannel = !!senderPresence && senderPresence.channel_id !== joinedVoiceRef.current.channelId;
         const pc = peersRef.current.get(key)
-          ?? (description.type === "offer" ? createPeerConnection(d.from_user_id, d.from_client_id, false) : null);
+          ?? (description.type === "offer"
+            ? createPeerConnection(d.from_user_id, d.from_client_id, false, { sendMic: !crossChannel })
+            : null);
         const neg = negotiationRef.current.get(key);
         if (!pc || !neg) return;
         // Dos ofertas cruzadas (los dos renegociaron a la vez): el "educado"
@@ -646,6 +674,8 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   }
 
   function leaveVoice() {
+    deactivateYell();
+    setYellToggleOn(false);
     stopScreenShare();
     closeAllPeers();
     localStreamRef.current?.getTracks().forEach((track) => track.stop());
@@ -897,6 +927,42 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     setDmDeafened((v) => !v);
   }
 
+  // ── Yell: que te escuchen en TODOS los canales de voz del servidor ──────────
+  function activateYell() {
+    const joined = joinedVoiceRef.current;
+    if (!joined || yellActiveRef.current || !canYell) return;
+    yellActiveRef.current = true;
+    setYellActive(true);
+    sendWs("YELL_START", { server_id: joined.serverId });
+  }
+
+  function deactivateYell() {
+    if (!yellActiveRef.current) return;
+    const joined = joinedVoiceRef.current;
+    if (joined) {
+      // Primero aviso a los pares de otros canales para que cierren su lado.
+      for (const key of peersRef.current.keys()) {
+        const presence = voiceUsersRef.current.find((v) => peerKey(v.user_id, v.client_id) === key);
+        if (presence && presence.channel_id !== joined.channelId) sendSignal(presence.client_id, "yell-end", null);
+      }
+    }
+    sendWs("YELL_STOP", {});
+    yellActiveRef.current = false;
+    setYellActive(false);
+    for (const key of [...peersRef.current.keys()]) {
+      const presence = voiceUsersRef.current.find((v) => peerKey(v.user_id, v.client_id) === key);
+      if (!presence || presence.channel_id !== joined?.channelId) closePeer(key);
+    }
+  }
+
+  useEffect(() => {
+    const shouldYell = !!joinedVoiceId && canYell && (yellToggleOn || yellHeld);
+    if (shouldYell) activateYell();
+    else deactivateYell();
+    // activate/deactivate leen refs y estado ya incluidos vía shouldYell.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [yellToggleOn, yellHeld, joinedVoiceId, canYell]);
+
   // Unirme a un canal de voz de otro servidor (desde una invitación recibida).
   async function joinVoiceById(serverId: number, channelId: number) {
     if (dmCallRef.current) {
@@ -984,15 +1050,19 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
   // Aplica el estado del micrófono (voz y llamada directa) en un solo lugar:
   // abierto, mute, ensordecer, forzado por admin o pulsar-para-hablar.
   useEffect(() => {
-    const voiceOn = audioSettings.pttEnabled
-      ? pttHeld && !forcedMute && !deafened
-      : !muted && !forcedMute && !deafened;
+    // Yell activo manda: se escucha en todos los canales aunque el modo
+    // normal sea push-to-talk o estés silenciado con el toggle (salvo forzado/ensordecer).
+    const voiceOn = yellActive
+      ? !forcedMute && !deafened
+      : audioSettings.pttEnabled
+        ? pttHeld && !forcedMute && !deafened
+        : !muted && !forcedMute && !deafened;
     localStreamRef.current?.getAudioTracks().forEach((track) => { track.enabled = voiceOn; });
     const dmOn = audioSettings.pttEnabled
       ? pttHeld && !dmDeafened
       : !dmMuted && !dmDeafened;
     dmStreamRef.current?.getAudioTracks().forEach((track) => { track.enabled = dmOn; });
-  }, [muted, forcedMute, deafened, dmMuted, dmDeafened, pttHeld, audioSettings.pttEnabled, joinedVoiceId, dmCall?.callId]);
+  }, [muted, forcedMute, deafened, dmMuted, dmDeafened, pttHeld, yellActive, audioSettings.pttEnabled, joinedVoiceId, dmCall?.callId]);
 
   // Atajos de teclado: grabar tecla (en el panel de sonido) + PTT / mute rápido.
   // No actúan mientras se escribe en un campo de texto.
@@ -1003,12 +1073,14 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
         if (e.key === "Escape") {
           setCapturingKey(null);
         } else if (e.key === "Backspace" || e.key === "Delete") {
-          setAudioSettings((s) => (capturingKey === "mute" ? { ...s, muteKey: "" } : { ...s, pttKey: "" }));
+          const field = capturingKey === "mute" ? "muteKey" : capturingKey === "ptt" ? "pttKey" : capturingKey === "yell-toggle" ? "yellToggleKey" : "yellPttKey";
+          setAudioSettings((s) => ({ ...s, [field]: "" }));
           setCapturingKey(null);
         } else {
           const combo = comboFromEvent(e);
           if (combo) {
-            setAudioSettings((s) => (capturingKey === "mute" ? { ...s, muteKey: combo } : { ...s, pttKey: combo }));
+            const field = capturingKey === "mute" ? "muteKey" : capturingKey === "ptt" ? "pttKey" : capturingKey === "yell-toggle" ? "yellToggleKey" : "yellPttKey";
+            setAudioSettings((s) => ({ ...s, [field]: combo }));
             setCapturingKey(null);
           }
         }
@@ -1017,7 +1089,13 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
       if (e.repeat || isEditableTarget(e)) return;
       const combo = comboFromEvent(e);
       if (!combo) return;
-      if (audioSettings.pttEnabled && combo === audioSettings.pttKey) {
+      if (audioSettings.yellToggleKey && combo === audioSettings.yellToggleKey) {
+        e.preventDefault();
+        if (joinedVoiceRef.current) setYellToggleOn((v) => !v);
+      } else if (audioSettings.yellPttKey && combo === audioSettings.yellPttKey) {
+        e.preventDefault();
+        if (joinedVoiceRef.current) setYellHeld(true);
+      } else if (audioSettings.pttEnabled && combo === audioSettings.pttKey) {
         e.preventDefault();
         setPttHeld(true);
       } else if (audioSettings.muteKey && combo === audioSettings.muteKey) {
@@ -1027,7 +1105,9 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
       }
     }
     function onKeyUp(e: globalThis.KeyboardEvent) {
-      if (audioSettings.pttEnabled && comboFromEvent(e) === audioSettings.pttKey) setPttHeld(false);
+      const combo = comboFromEvent(e);
+      if (audioSettings.pttEnabled && combo === audioSettings.pttKey) setPttHeld(false);
+      if (combo && combo === audioSettings.yellPttKey) setYellHeld(false);
     }
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
@@ -1037,7 +1117,7 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
     };
     // toggleMute/toggleDmMute leen estado del render actual (incluidos en deps).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [capturingKey, audioSettings.muteKey, audioSettings.pttKey, audioSettings.pttEnabled, muted, deafened, forcedMute, dmMuted, dmDeafened]);
+  }, [capturingKey, audioSettings.muteKey, audioSettings.pttKey, audioSettings.pttEnabled, audioSettings.yellToggleKey, audioSettings.yellPttKey, muted, deafened, forcedMute, dmMuted, dmDeafened]);
 
   // Nivel de audio en vivo: marca quién está hablando (propio y remotos).
   useEffect(() => {
@@ -1324,8 +1404,8 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
             break;
           }
           case "SERVER_MEMBER_UPDATE": {
-            const d = data as { server_id: number; user_id: number; role: MemberRole };
-            setMembers((prev) => prev.map((m) => (m.id === d.user_id ? { ...m, role: d.role } : m)));
+            const d = data as { server_id: number; user_id: number; role: MemberRole; can_yell?: boolean };
+            setMembers((prev) => prev.map((m) => (m.id === d.user_id ? { ...m, role: d.role, ...(d.can_yell !== undefined ? { can_yell: d.can_yell } : {}) } : m)));
             if (d.user_id === user.id && d.server_id === selectedServerIdRef.current) {
               setServers((prev) => prev.map((s) => (s.id === d.server_id ? { ...s, role: d.role } : s)));
               pushToast({
@@ -1367,6 +1447,39 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
           case "VOICE_MUTE_STATE": {
             const d = data as { user_id: number; client_id: number; muted: boolean };
             setMutedPeers((prev) => ({ ...prev, [peerKey(d.user_id, d.client_id)]: d.muted }));
+            break;
+          }
+          case "YELL_PEERS": {
+            const d = data as { server_id: number; peers: { user_id: number; client_id: number }[] };
+            if (d.server_id !== joinedVoiceRef.current?.serverId) break;
+            // Soy quien grita: inicio conexión con los de otros canales
+            // (los del mío ya están: createPeerConnection devuelve el existente).
+            d.peers.forEach((p) => {
+              if (p.client_id !== myClientIdRef.current && p.user_id !== user.id) {
+                createPeerConnection(p.user_id, p.client_id, true);
+              }
+            });
+            break;
+          }
+          case "YELL_PEER_JOINED": {
+            const d = data as { user_id: number; client_id: number; channel_id: number };
+            const joined = joinedVoiceRef.current;
+            if (!joined || d.user_id === user.id) break;
+            if (d.channel_id !== joined.channelId) createPeerConnection(d.user_id, d.client_id, true);
+            break;
+          }
+          case "YELL_STATE": {
+            const d = data as { user_id: number; client_id: number; yelling: boolean };
+            setYellUsers((prev) => ({ ...prev, [peerKey(d.user_id, d.client_id)]: d.yelling }));
+            break;
+          }
+          case "YELL_ERROR": {
+            const d = data as { message: string };
+            yellActiveRef.current = false;
+            setYellActive(false);
+            setYellToggleOn(false);
+            setYellHeld(false);
+            pushToast({ title: "Yell no disponible", text: d.message, durationMs: 8000 });
             break;
           }
           case "VOICE_PEERS": {
@@ -1681,6 +1794,21 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
       pushToast({
         title: "Rol actualizado",
         text: `${m.display_name} ahora es ${ROLE_LABEL[res.role as MemberRole]}.`,
+        durationMs: 6000,
+      });
+    } catch (err) {
+      handleError(err);
+    }
+  }
+
+  async function toggleYellGrant(m: Member) {
+    if (!currentServer) return;
+    try {
+      const res = await api.setYellPermission(currentServer.id, m.id, !m.can_yell);
+      setMembers((prev) => prev.map((x) => (x.id === res.user_id ? { ...x, can_yell: res.can_yell } : x)));
+      pushToast({
+        title: "Permiso de yell",
+        text: res.can_yell ? `${m.display_name} ya puede usar yell en este servidor.` : `Le quitamos el yell a ${m.display_name}.`,
         durationMs: 6000,
       });
     } catch (err) {
@@ -2007,6 +2135,9 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                             {member?.display_name ?? member?.username ?? `Usuario ${v.user_id}`}
                             {(isMe ? (muted || deafened || forcedMute) : !!mutedPeers[peerKey(v.user_id, v.client_id)]) && <span aria-label="Silenciado"> 🔇</span>}
                           </span>
+                          {(isMe ? yellActive : !!yellUsers[peerKey(v.user_id, v.client_id)]) && (
+                            <span className="voice-users__yell" aria-label="Gritando (yell) a todo el servidor">🗣️</span>
+                          )}
                         </li>
                       );
                     })}
@@ -2136,6 +2267,9 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                       <span className={`voice-lobby__link voice-lobby__link--${link === "failed" || link === "disconnected" ? "bad" : "pending"}`}>
                         {linkLabel}
                       </span>
+                    )}
+                    {(isMe ? yellActive : !!yellUsers[peerKey(v.user_id, v.client_id)]) && (
+                      <span className="voice-lobby__yell-badge">🗣️ YELL</span>
                     )}
                     {remoteVideos[peerKey(v.user_id, v.client_id)] && (
                       isMe ? (
@@ -2527,6 +2661,18 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                   <span className="member-row__handle">@{m.username}</span>
                   <span className={`member-row__role member-row__role--${m.role}`}>{ROLE_LABEL[m.role]}</span>
                 </div>
+                {canManage && m.id !== user.id && m.role !== "owner" && (
+                  <button
+                    type="button"
+                    className={`icon-btn${m.can_yell ? " icon-btn--active" : ""}`}
+                    title={m.can_yell ? `Quitar yell a ${m.display_name}` : `Dar permiso de yell a ${m.display_name}`}
+                    aria-label={m.can_yell ? `Quitar yell a ${m.display_name}` : `Dar permiso de yell a ${m.display_name}`}
+                    aria-pressed={!!m.can_yell}
+                    onClick={() => { void toggleYellGrant(m); }}
+                  >
+                    🗣️
+                  </button>
+                )}
                 {m.id !== user.id && (
                   <button
                     type="button"
@@ -3110,6 +3256,55 @@ export function ChatApp({ user, theme, onToggleTheme, onLogout, onUserUpdated }:
                 <button
                   type="button" className="icon-btn" aria-label="Quitar atajo de silencio"
                   onClick={() => setAudioSettings((s) => ({ ...s, muteKey: "" }))}
+                >
+                  ✕
+                </button>
+              )}
+            </span>
+          </div>
+
+          <div>
+            <span className="profile-field-label">Yell — gritar a todo el servidor 📣</span>
+            <p className="modal-hint" style={{ marginBottom: "var(--ds-space-2)" }}>
+              {canYell
+                ? "Tenés permiso de yell en este servidor: quien te escuche puede estar en cualquier canal de voz."
+                : "En este servidor solo el propietario o un administrador puede darte permiso de yell."}
+            </p>
+          </div>
+
+          <div className="audio-settings__row">
+            <span>Atajo de yell (activar/desactivar)</span>
+            <span className="audio-settings__key-actions">
+              <Button
+                type="button" variant="secondary" size="sm"
+                onClick={() => setCapturingKey(capturingKey === "yell-toggle" ? null : "yell-toggle")}
+              >
+                {capturingKey === "yell-toggle" ? "Tocá una tecla… (Esc cancela)" : (audioSettings.yellToggleKey || "Grabar tecla")}
+              </Button>
+              {audioSettings.yellToggleKey && (
+                <button
+                  type="button" className="icon-btn" aria-label="Quitar atajo de yell"
+                  onClick={() => setAudioSettings((s) => ({ ...s, yellToggleKey: "" }))}
+                >
+                  ✕
+                </button>
+              )}
+            </span>
+          </div>
+
+          <div className="audio-settings__row">
+            <span>Tecla de yell pulsante</span>
+            <span className="audio-settings__key-actions">
+              <Button
+                type="button" variant="secondary" size="sm"
+                onClick={() => setCapturingKey(capturingKey === "yell-ptt" ? null : "yell-ptt")}
+              >
+                {capturingKey === "yell-ptt" ? "Tocá una tecla… (Esc cancela)" : (audioSettings.yellPttKey || "Grabar tecla")}
+              </Button>
+              {audioSettings.yellPttKey && (
+                <button
+                  type="button" className="icon-btn" aria-label="Quitar tecla de yell pulsante"
+                  onClick={() => setAudioSettings((s) => ({ ...s, yellPttKey: "" }))}
                 >
                   ✕
                 </button>

@@ -944,6 +944,16 @@
   cursor: pointer;
 }
 .voice-lobby__share-badge { color: var(--ds-color-text-brand); font-size: var(--ds-font-size-xs); font-weight: var(--ds-font-weight-semibold); }
+.voice-lobby__yell-badge {
+  background: var(--ds-color-danger);
+  color: #fff;
+  border-radius: var(--ds-radius-full);
+  padding: 1px var(--ds-space-2);
+  font-size: 0.625rem;
+  font-weight: var(--ds-font-weight-bold);
+  letter-spacing: 0.06em;
+}
+.voice-users__yell { font-size: var(--ds-font-size-xs); flex-shrink: 0; }
 .voice-users__share { font-size: var(--ds-font-size-xs); }
 .voice-users__share-btn { flex-shrink: 0; }
 [data-theme="winamp"] .voice-video-tile { border: 2px outset #9a9a9a; }

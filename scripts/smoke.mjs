@@ -415,6 +415,80 @@ assert(
 ownWs14.close();
 usrWs14.close();
 
+console.log("15) Yell: permiso por servidor y alcance a todos los canales");
+const yellerU = await api("POST", "/auth/register", { body: { username: `yeller_${suffix}`, email: `yeller_${suffix}@test.local`, password: "password123" } });
+const nopermU = await api("POST", "/auth/register", { body: { username: `noperm_${suffix}`, email: `noperm_${suffix}@test.local`, password: "password123" } });
+await api("POST", `/servers/${srv14.data.id}/members`, { token: ownU.data.token, body: { username: yellerU.data.user.username } });
+await api("POST", `/servers/${srv14.data.id}/members`, { token: ownU.data.token, body: { username: nopermU.data.user.username } });
+const grantFail = await api("PATCH", `/servers/${srv14.data.id}/members/${yellerU.data.user.id}/yell`, { token: yellerU.data.token, body: { can_yell: true } });
+assert(grantFail.status === 403, "un usuario comun no puede otorgarse yell → 403");
+const grantYell = await api("PATCH", `/servers/${srv14.data.id}/members/${yellerU.data.user.id}/yell`, { token: ownU.data.token, body: { can_yell: true } });
+assert(grantYell.status === 200 && grantYell.data.can_yell === true, "el propietario otorga el permiso de yell");
+const badYellBody = await api("PATCH", `/servers/${srv14.data.id}/members/${yellerU.data.user.id}/yell`, { token: ownU.data.token, body: { can_yell: "si" } });
+assert(badYellBody.status === 400, "can_yell no boolean → 400");
+
+async function openSocket(token, events) {
+  const sock = new WebSocket(`ws://127.0.0.1:3000/ws?token=${token}`);
+  sock.on("message", (raw) => events.push(JSON.parse(raw.toString())));
+  await new Promise((resolve, reject) => { sock.on("open", resolve); sock.on("error", reject); });
+  await new Promise((r) => setTimeout(r, 250));
+  return sock;
+}
+const adm15Events = [];
+const admWs15 = await openSocket(admU.data.token, adm15Events);
+const yelEvents = [];
+const yelWs = await openSocket(yellerU.data.token, yelEvents);
+const noEvents = [];
+const noWs = await openSocket(nopermU.data.token, noEvents);
+const admClientId = adm15Events[0]?.data?.client_id;
+const yelClientId = yelEvents[0]?.data?.client_id;
+admWs15.send(JSON.stringify({ type: "VOICE_JOIN", data: { server_id: srv14.data.id, channel_id: vch2.data.id } }));
+yelWs.send(JSON.stringify({ type: "VOICE_JOIN", data: { server_id: srv14.data.id, channel_id: vch1.data.id } }));
+noWs.send(JSON.stringify({ type: "VOICE_JOIN", data: { server_id: srv14.data.id, channel_id: vch1.data.id } }));
+await new Promise((r) => setTimeout(r, 350));
+
+admWs15.send(JSON.stringify({ type: "SIGNAL", data: { to_client_id: yelClientId, kind: "ice", payload: { candidate: "antes-de-yell" } } }));
+await new Promise((r) => setTimeout(r, 300));
+assert(
+  !yelEvents.some((e) => e.type === "SIGNAL" && e.data.payload?.candidate === "antes-de-yell"),
+  "sin yell, la señalizacion entre canales no pasa",
+);
+
+yelWs.send(JSON.stringify({ type: "YELL_START", data: { server_id: srv14.data.id } }));
+await new Promise((r) => setTimeout(r, 350));
+assert(
+  yelEvents.some((e) => e.type === "YELL_PEERS" && e.data.peers.some((p) => p.client_id === admClientId)),
+  "al gritar recibe la lista de pares de todos los canales (incl. el otro canal)",
+);
+assert(
+  adm15Events.some((e) => e.type === "YELL_STATE" && e.data.yelling === true),
+  "el otro canal se entera de que esta gritando (YELL_STATE)",
+);
+
+yelWs.send(JSON.stringify({ type: "SIGNAL", data: { to_client_id: admClientId, kind: "ice", payload: { candidate: "grito" } } }));
+await new Promise((r) => setTimeout(r, 300));
+assert(
+  adm15Events.some((e) => e.type === "SIGNAL" && e.data.payload?.candidate === "grito"),
+  "gritando, su señalizacion llega al otro canal",
+);
+
+noWs.send(JSON.stringify({ type: "YELL_START", data: { server_id: srv14.data.id } }));
+await new Promise((r) => setTimeout(r, 300));
+assert(
+  noEvents.some((e) => e.type === "YELL_ERROR"),
+  "sin permiso, el servidor rechaza el yell (YELL_ERROR)",
+);
+
+yelWs.send(JSON.stringify({ type: "YELL_STOP", data: {} }));
+await new Promise((r) => setTimeout(r, 300));
+assert(
+  adm15Events.some((e) => e.type === "YELL_STATE" && e.data.yelling === false),
+  "al dejar de gritar, el otro canal lo ve apagado",
+);
+admWs15.close();
+yelWs.close();
+noWs.close();
+
 outWs.close();
 anaWs.close();
 ws.close();

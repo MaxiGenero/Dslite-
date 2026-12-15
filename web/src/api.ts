@@ -46,6 +46,7 @@ export interface Message {
 
 export interface Member extends User {
   role: MemberRole;
+  can_yell?: boolean;
   joined_at?: string;
 }
 
@@ -229,6 +230,11 @@ export const api = {
     request<{ server_id: number; user_id: number; role: string }>(
       `/servers/${serverId}/members/${userId}/role`,
       { method: "PATCH", body: JSON.stringify({ role }) },
+    ),
+  setYellPermission: (serverId: number, userId: number, canYell: boolean) =>
+    request<{ server_id: number; user_id: number; can_yell: boolean }>(
+      `/servers/${serverId}/members/${userId}/yell`,
+      { method: "PATCH", body: JSON.stringify({ can_yell: canYell }) },
     ),
   moveVoiceUser: (serverId: number, userId: number, channelId: number) =>
     request<{ ok: boolean }>(`/servers/${serverId}/members/${userId}/move-voice`, json({ channel_id: channelId })),
