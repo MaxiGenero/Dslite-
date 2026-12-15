@@ -289,6 +289,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const iceServersRef = useRef<RTCIceServer[]>(DEFAULT_ICE_SERVERS);
   const lastTypingSentRef = useRef(0);
   const analysersRef = useRef<Map<string, AnalyserNode>>(new Map());
+  const lastSpokeRef = useRef<Map<string, number>>(new Map());
   const audioCtxRef = useRef<AudioContext | null>(null);
   const dmCallRef = useRef<DmCall | null>(null);
   const dmStreamRef = useRef<MediaStream | null>(null);
@@ -1120,6 +1121,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   useEffect(() => {
     if (joinedVoiceId === null && !dmCall) return;
     const id = setInterval(() => {
+      const ctx = audioCtxRef.current;
+      if (ctx?.state === "suspended") void ctx.resume().catch(() => undefined);
+      const now = Date.now();
       const next: Record<string, boolean> = {};
       analysersRef.current.forEach((analyser, key) => {
         const data = new Uint8Array(analyser.frequencyBinCount);
@@ -1129,7 +1133,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           const v = (data[i] - 128) / 128;
           sum += v * v;
         }
-        next[key] = Math.sqrt(sum / data.length) > 0.03;
+        if (Math.sqrt(sum / data.length) > 0.018) lastSpokeRef.current.set(key, now);
+        // Sostén de 350 ms: el anillo no parpadea entre sílabas.
+        next[key] = now - (lastSpokeRef.current.get(key) ?? 0) < 350;
       });
       setSpeaking((prev) => {
         const keys = Object.keys(next);
@@ -2108,7 +2114,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                           key={v.client_id}
                           className={`voice-users__row${speaking[v.client_id === myClientIdRef.current ? "me" : peerKey(v.user_id, v.client_id)] ? " voice-users__row--speaking" : ""}`}
                         >
-                          <Avatar name={member?.display_name ?? `Usuario ${v.user_id}`} size="sm" src={member?.avatar_url ?? undefined} />
+                          <span className={`avatar-wrap${speaking[v.client_id === myClientIdRef.current ? "me" : peerKey(v.user_id, v.client_id)] ? " avatar-wrap--speaking" : ""}`}>
+                            <Avatar name={member?.display_name ?? `Usuario ${v.user_id}`} size="sm" src={member?.avatar_url ?? undefined} />
+                          </span>
                           {remoteVideos[peerKey(v.user_id, v.client_id)] && (
                             isMe ? (
                               <span className="voice-users__share" aria-label="Compartiendo pantalla">🖥️</span>
@@ -2237,7 +2245,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                     key={v.client_id}
                     className={`voice-lobby__user${isSpeaking ? " voice-lobby__user--speaking" : ""}`}
                   >
-                    <Avatar name={member?.display_name ?? `Usuario ${v.user_id}`} size="md" src={member?.avatar_url ?? undefined} />
+                    <span className={`avatar-wrap${isSpeaking ? " avatar-wrap--speaking" : ""}`}>
+                      <Avatar name={member?.display_name ?? `Usuario ${v.user_id}`} size="md" src={member?.avatar_url ?? undefined} />
+                    </span>
                     <span className="voice-lobby__user-name" style={member?.name_color ? { color: member.name_color } : undefined}>
                       {member?.display_name ?? member?.username ?? `Usuario ${v.user_id}`}
                       {isMe ? " (vos)" : ""}
@@ -2331,7 +2341,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                       ref={(el) => { if (el && el.srcObject !== focusedStream) el.srcObject = focusedStream; }}
                     />
                     <div className="voice-stage__bar">
-                      <Avatar name={focusedName} size="sm" src={focusedAvatar ?? undefined} />
+                      <span className={`avatar-wrap${focusedShareKey && speaking[focusedShareKey === "me" ? "me" : focusedShareKey] ? " avatar-wrap--speaking" : ""}`}>
+                        <Avatar name={focusedName} size="sm" src={focusedAvatar ?? undefined} />
+                      </span>
                       <span style={focusedColor ? { color: focusedColor } : undefined}>{focusedName}</span>
                       <span className="voice-stage__spacer" />
                       <button
@@ -2354,7 +2366,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                 {(screenStream && focusedShareKey !== "me") || visibleRemoteShares.length > 0 ? (
                   <div className="voice-videos" aria-label="Pantallas compartidas">
                     {screenStream && focusedShareKey !== "me" && (
-                      <div className="voice-video-tile">
+                      <div className={`voice-video-tile${speaking["me"] ? " voice-video-tile--speaking" : ""}`}>
                         <button
                           type="button" className="voice-video-tile__main" title="Ver en grande"
                           onClick={() => setWatchingKey("me")}
@@ -2373,7 +2385,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                     {visibleRemoteShares.map(([key, stream]) => {
                       const owner = members.find((m) => m.id === Number(key.split(":")[0]));
                       return (
-                        <div key={key} className="voice-video-tile">
+                        <div key={key} className={`voice-video-tile${speaking[key] ? " voice-video-tile--speaking" : ""}`}>
                           <button
                             type="button" className="voice-video-tile__main" title="Ver en grande"
                             onClick={() => setWatchingKey(key)}
