@@ -158,6 +158,7 @@ fn start_mixer_naming_thread() {
             IMMDeviceEnumerator, MMDeviceEnumerator,
         };
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED, CLSCTX_ALL};
+        use windows::core::Interface;
 
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
