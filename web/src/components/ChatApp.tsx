@@ -234,6 +234,10 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const [yellActive, setYellActive] = useState(false);
   const [yellUsers, setYellUsers] = useState<Record<string, boolean>>({});
   const [hiddenShares, setHiddenShares] = useState<Record<string, boolean>>({});
+  const [userVolumes, setUserVolumes] = useState<Record<number, number>>(() => {
+    try { return JSON.parse(localStorage.getItem("dslite.userVolumes") || "{}") as Record<number, number>; }
+    catch { return {}; }
+  });
   const [screenVolumes, setScreenVolumes] = useState<Record<number, number>>(() => {
     try { return JSON.parse(localStorage.getItem("dslite.screenVolumes") || "{}") as Record<number, number>; }
     catch { return {}; }
@@ -325,6 +329,8 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const micAudioSeenRef = useRef<Set<string>>(new Set());
   const voiceMicChainRef = useRef<{ stream: MediaStream; gain: GainNode } | null>(null);
   const dmMicChainRef = useRef<{ stream: MediaStream; gain: GainNode } | null>(null);
+  const peerGainNodesRef = useRef<Map<string, { gain: GainNode; source: MediaStreamAudioSourceNode; streamId: string }>>(new Map());
+  const dmGainRef = useRef<{ gain: GainNode; source: MediaStreamAudioSourceNode; streamId: string } | null>(null);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const serverIconInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -477,6 +483,10 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   }, [screenVolumes]);
 
   useEffect(() => {
+    try { localStorage.setItem("dslite.userVolumes", JSON.stringify(userVolumes)); } catch { /* sin storage */ }
+  }, [userVolumes]);
+
+  useEffect(() => {
     const ctx = audioCtxRef.current;
     if (!ctx) return;
     [voiceMicChainRef.current, dmMicChainRef.current].forEach((chain) => {
@@ -507,10 +517,78 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     setRemoteStreams({});
     setRemoteVideos({});
     setRemoteScreenAudio({});
+    peerGainNodesRef.current.forEach((entry) => { entry.gain.disconnect(); entry.source.disconnect(); });
+    peerGainNodesRef.current.clear();
     micAudioSeenRef.current.clear();
     setPeerStatus({});
     setWatchingKey((prev) => (prev === "me" ? prev : null));
   }
+
+  // Volumen por usuario (0–200%) aplicado con un GainNode por par: el
+  // <audio> solo llega a 100%, la ganancia permite pasar de ahí.
+  function effectiveVoiceGain(userId: number): number {
+    return Math.min(2, Math.max(0, (userVolumes[userId] ?? 1) * audioSettings.remoteVolume));
+  }
+
+  function connectPeerGain(key: string, stream: MediaStream, userId: number) {
+    const ctx = (audioCtxRef.current ??= new AudioContext());
+    if (ctx.state === "suspended") void ctx.resume().catch(() => undefined);
+    const existing = peerGainNodesRef.current.get(key);
+    if (existing && existing.streamId === stream.id) {
+      ensureAnalyser(key, existing.source);
+      return;
+    }
+    existing?.gain.disconnect();
+    existing?.source.disconnect();
+    const source = ctx.createMediaStreamSource(stream);
+    const gain = ctx.createGain();
+    gain.gain.value = effectiveVoiceGain(userId);
+    source.connect(gain);
+    gain.connect(ctx.destination);
+    peerGainNodesRef.current.set(key, { gain, source, streamId: stream.id });
+    ensureAnalyser(key, source);
+  }
+
+  function connectDmGain(stream: MediaStream, peerUserId: number, callId: string) {
+    const ctx = (audioCtxRef.current ??= new AudioContext());
+    if (ctx.state === "suspended") void ctx.resume().catch(() => undefined);
+    const existing = dmGainRef.current;
+    if (existing && existing.streamId === stream.id) {
+      ensureAnalyser(`dm:${callId}`, existing.source);
+      return;
+    }
+    existing?.gain.disconnect();
+    existing?.source.disconnect();
+    const source = ctx.createMediaStreamSource(stream);
+    const gain = ctx.createGain();
+    gain.gain.value = effectiveVoiceGain(peerUserId);
+    source.connect(gain);
+    gain.connect(ctx.destination);
+    dmGainRef.current = { gain, source, streamId: stream.id };
+    ensureAnalyser(`dm:${callId}`, source);
+  }
+
+  // Cuando cambian volumen por usuario, volumen general, salida o mutes,
+  // se reaplica la ganancia de cada par (y de la llamada directa).
+  useEffect(() => {
+    const ctx = audioCtxRef.current;
+    if (!ctx) return;
+    const setSink = (ctx as AudioContext & { setSinkId?: (id: string) => Promise<void> }).setSinkId;
+    if (setSink && audioSettings.outputDeviceId) {
+      void setSink.call(ctx, audioSettings.outputDeviceId).catch(() => undefined);
+    }
+    peerGainNodesRef.current.forEach((entry, key) => {
+      const uid = Number(key.split(":")[0]);
+      const v = deafened || mutedPeers[key] ? 0 : effectiveVoiceGain(uid);
+      entry.gain.gain.setTargetAtTime(v, ctx.currentTime, 0.03);
+    });
+    const dmCallNow = dmCallRef.current;
+    if (dmGainRef.current && dmCallNow) {
+      const v = dmDeafened ? 0 : effectiveVoiceGain(dmCallNow.peerUserId);
+      dmGainRef.current.gain.gain.setTargetAtTime(v, ctx.currentTime, 0.03);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userVolumes, audioSettings.remoteVolume, audioSettings.outputDeviceId, deafened, mutedPeers, dmDeafened, dmCall?.callId]);
 
   function closePeer(key: string) {
     const pc = peersRef.current.get(key);
@@ -519,6 +597,12 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       peersRef.current.delete(key);
     }
     negotiationRef.current.delete(key);
+    const pg = peerGainNodesRef.current.get(key);
+    if (pg) {
+      pg.gain.disconnect();
+      pg.source.disconnect();
+      peerGainNodesRef.current.delete(key);
+    }
     setPeerStatus((prev) => {
       if (!(key in prev)) return prev;
       const next = { ...prev };
@@ -631,7 +715,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       if (!micAudioSeenRef.current.has(key)) {
         micAudioSeenRef.current.add(key);
         e.track.onended = () => { micAudioSeenRef.current.delete(key); };
-        ensureAnalyser(key, remote);
+        connectPeerGain(key, remote, userId);
         setRemoteStreams((prev) => ({ ...prev, [key]: remote }));
       } else {
         setRemoteScreenAudio((prev) => ({ ...prev, [key]: remote }));
@@ -812,6 +896,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     pendingDmIceRef.current = [];
     analysersRef.current.delete("me-dm");
     [...analysersRef.current.keys()].filter((k) => k.startsWith("dm:")).forEach((k) => analysersRef.current.delete(k));
+    dmGainRef.current?.gain.disconnect();
+    dmGainRef.current?.source.disconnect();
+    dmGainRef.current = null;
     dmMicChainRef.current = null;
     setDmRemoteStream(null);
     setDmMuted(false);
@@ -838,7 +925,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     pc.ontrack = (e) => {
       const remote = e.streams[0];
       if (remote) {
-        ensureAnalyser(`dm:${callId}`, remote);
+        connectDmGain(remote, peerUserId, callId);
         setDmRemoteStream(remote);
         const call = dmCallRef.current;
         if (call && call.phase !== "connected") updateDmCall({ ...call, phase: "connected" });
@@ -2959,7 +3046,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           <audio
             key={key}
             autoPlay
-            muted={deafened || !!mutedPeers[key]}
+            muted={true}
             data-voice-volume="true"
             ref={(el) => {
               if (el && el.srcObject !== stream) el.srcObject = stream;
@@ -3045,7 +3132,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           )}
           <audio
             autoPlay
-            muted={dmDeafened}
+            muted={true}
             data-voice-volume="true"
             ref={(el) => {
               if (el && dmRemoteStream && el.srcObject !== dmRemoteStream) el.srcObject = dmRemoteStream;
@@ -3812,6 +3899,18 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                     can_yell: ctxMember?.can_yell,
                   });
                 })}
+                <div className="ctx-volume">
+                  <span>🔊 Voz</span>
+                  <input
+                    type="range"
+                    min={0} max={200} step={5}
+                    value={Math.round((userVolumes[ctxMenu.snap.id] ?? 1) * 100)}
+                    aria-label={`Volumen de voz de ${ctxMenu.snap.display_name}`}
+                    title="Volumen de voz de este usuario (0% a 200%)"
+                    onChange={(e) => setUserVolumes((prev) => ({ ...prev, [ctxMenu.snap.id]: parseFloat(e.target.value) / 100 }))}
+                  />
+                  <span>{Math.round((userVolumes[ctxMenu.snap.id] ?? 1) * 100)}%</span>
+                </div>
                 {ctxShareKey && ctxItem("🖥️ Ver pantalla", () => {
                   setHiddenShares((prev) => ({ ...prev, [ctxShareKey]: false }));
                   setWatchingKey(ctxShareKey);

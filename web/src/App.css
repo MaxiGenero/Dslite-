@@ -797,6 +797,15 @@
 }
 .ctx-menu__item:hover { background: var(--ds-color-surface-hover); }
 .ctx-menu__item--danger { color: var(--ds-color-danger); }
+.ctx-volume {
+  display: flex;
+  align-items: center;
+  gap: var(--ds-space-2);
+  padding: 6px var(--ds-space-2);
+  font-size: var(--ds-font-size-sm);
+}
+.ctx-volume input { flex: 1; accent-color: var(--ds-color-brand-500); cursor: pointer; }
+.ctx-volume span:last-child { color: var(--ds-color-text-muted); font-size: var(--ds-font-size-xs); min-width: 3ch; text-align: right; }
 
 /* ── Llamada directa ───────────────────────────────────────────────────── */
 
