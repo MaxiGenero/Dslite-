@@ -1,7 +1,7 @@
 // Prueba end-to-end contra un servidor corriendo (npm start en otra terminal).
 // Uso:  BASE=http://127.0.0.1:3000 npm run smoke
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import WebSocket from "ws";
@@ -284,6 +284,7 @@ assert(forgot.status === 200, "forgot con email real genera el link");
 const DB_PATH = process.env.DATABASE_PATH || path.join(process.cwd(), "data", "app.db");
 function tokenFromLatestEmail() {
   const outbox = path.join(path.dirname(DB_PATH), "dev-outbox");
+  assert(existsSync(outbox), `el servidor genero el outbox en ${outbox}`);
   const file = readdirSync(outbox).filter((f) => f.endsWith(".eml")).sort().pop();
   const eml = readFileSync(path.join(outbox, file), "utf8");
   const m = eml.match(/token=([A-Za-z0-9_-]+)/);
