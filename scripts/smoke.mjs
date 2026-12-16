@@ -522,6 +522,45 @@ assert(
 ownWs16.close();
 usrWs16.close();
 
+console.log("17) Amistades: solicitud, aceptacion en vivo y baja");
+const faU = await api("POST", "/auth/register", { body: { username: `frienda_${suffix}`, email: `frienda_${suffix}@test.local`, password: "password123" } });
+const fbU = await api("POST", "/auth/register", { body: { username: `friendb_${suffix}`, email: `friendb_${suffix}@test.local`, password: "password123" } });
+const faEvents = [];
+const faWs = await openSocket(faU.data.token, faEvents);
+const fbEvents = [];
+const fbWs = await openSocket(fbU.data.token, fbEvents);
+
+const selfReq = await api("POST", `/users/${faU.data.user.id}/friend-request`, { token: faU.data.token, body: {} });
+assert(selfReq.status === 400, "agregarse a uno mismo → 400");
+const req1 = await api("POST", `/users/${fbU.data.user.id}/friend-request`, { token: faU.data.token, body: {} });
+assert(req1.status === 201 && req1.data.status === "pending", "envia solicitud de amistad");
+await new Promise((r) => setTimeout(r, 300));
+assert(
+  fbEvents.some((e) => e.type === "FRIEND_REQUEST" && e.data.user.id === faU.data.user.id),
+  "el destinatario recibe FRIEND_REQUEST en vivo",
+);
+const dupReq = await api("POST", `/users/${fbU.data.user.id}/friend-request`, { token: faU.data.token, body: {} });
+assert(dupReq.status === 409, "solicitud duplicada → 409");
+const acceptBySender = await api("POST", `/users/${fbU.data.user.id}/friend-accept`, { token: faU.data.token, body: {} });
+assert(acceptBySender.status === 404, "el emisor no puede aceptar su propia solicitud → 404");
+const accept = await api("POST", `/users/${faU.data.user.id}/friend-accept`, { token: fbU.data.token, body: {} });
+assert(accept.status === 200 && accept.data.status === "accepted", "el destinatario acepta");
+await new Promise((r) => setTimeout(r, 300));
+assert(
+  faEvents.some((e) => e.type === "FRIEND_ACCEPTED" && e.data.user.id === fbU.data.user.id),
+  "el emisor recibe FRIEND_ACCEPTED en vivo",
+);
+const listFa = await api("GET", "/users/me/friends", { token: faU.data.token });
+assert(listFa.data.some((f) => f.user.id === fbU.data.user.id && f.status === "accepted"), "la amistad queda en la lista de ambos lados");
+const removeFriend = await api("DELETE", `/users/${fbU.data.user.id}/friend`, { token: faU.data.token });
+assert(removeFriend.status === 204, "eliminar la amistad → 204");
+const listAfterRemove = await api("GET", "/users/me/friends", { token: faU.data.token });
+assert(listAfterRemove.data.length === 0, "la lista queda vacia tras eliminar");
+const noUserFriend = await api("POST", "/users/999999/friend-request", { token: faU.data.token, body: {} });
+assert(noUserFriend.status === 404, "usuario inexistente → 404");
+faWs.close();
+fbWs.close();
+
 outWs.close();
 anaWs.close();
 ws.close();

@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { Alert, Avatar, Badge, Button, Checkbox, Input, Modal, Select, type BadgeTone } from "@ds/components/index.ts";
 import {
   ApiError,
@@ -6,6 +6,7 @@ import {
   getToken,
   websocketUrl,
   type Channel,
+  type FriendEntry,
   type Member,
   type MemberRole,
   type Message,
@@ -36,6 +37,14 @@ interface DmSignalData {
   from_client_id: number;
   kind: SignalKind;
   payload: unknown;
+}
+
+interface ContextSnap {
+  id: number;
+  username: string;
+  display_name: string;
+  avatar_url?: string | null;
+  name_color?: string | null;
 }
 
 interface DmCall {
@@ -225,6 +234,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const [yellActive, setYellActive] = useState(false);
   const [yellUsers, setYellUsers] = useState<Record<string, boolean>>({});
   const [hiddenShares, setHiddenShares] = useState<Record<string, boolean>>({});
+  const [friends, setFriends] = useState<FriendEntry[]>([]);
+  const [friendsOpen, setFriendsOpen] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; snap: ContextSnap } | null>(null);
   const [forcedMute, setForcedMute] = useState(false);
   const [mutedPeers, setMutedPeers] = useState<Record<string, boolean>>({});
   const [moveTarget, setMoveTarget] = useState<{ userId: number; name: string; fromChannelId: number } | null>(null);
@@ -1237,6 +1249,18 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    loadFriends();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const fn = (e: globalThis.KeyboardEvent) => { if (e.key === "Escape") setCtxMenu(null); };
+    window.addEventListener("keydown", fn);
+    return () => window.removeEventListener("keydown", fn);
+  }, [ctxMenu]);
+
   // ── Al cambiar de servidor: canales + miembros ────────────────────────────
   useEffect(() => {
     // La voz pertenece al servidor anterior: salgo y limpio la presencia.
@@ -1922,6 +1946,51 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     }
   }
 
+  async function loadFriends() {
+    try {
+      setFriends(await api.listFriends());
+    } catch {
+      // Sin conexión al inicio: el panel de Amigos reintenta al abrirse.
+    }
+  }
+
+  async function sendFriendRequest(userId: number) {
+    try {
+      const res = await api.sendFriendRequest(userId);
+      await loadFriends();
+      pushToast({
+        title: res.status === "accepted" ? "¡Nueva amistad!" : "Solicitud enviada",
+        text: res.status === "accepted" ? `Ahora ${res.user.display_name} es tu amigo.` : `Le enviamos la solicitud a ${res.user.display_name}.`,
+        durationMs: 6000,
+      });
+    } catch (err) {
+      handleError(err);
+    }
+  }
+
+  async function acceptFriendRequest(userId: number) {
+    await api.acceptFriendRequest(userId);
+    await loadFriends();
+  }
+
+  async function removeFriend(userId: number) {
+    try {
+      await api.removeFriend(userId);
+      await loadFriends();
+    } catch (err) {
+      handleError(err);
+    }
+  }
+
+  function openCtxMenu(e: ReactMouseEvent, snap: ContextSnap) {
+    e.preventDefault();
+    setCtxMenu({
+      x: Math.min(e.clientX, window.innerWidth - 250),
+      y: Math.min(e.clientY, window.innerHeight - 430),
+      snap,
+    });
+  }
+
   async function runConfirm() {
     if (!confirm) return;
     setConfirmLoading(true);
@@ -1988,6 +2057,32 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     if (e.key === "Enter" && !e.repeat) { e.preventDefault(); fn(); }
   };
 
+  const friendMap: Record<number, FriendEntry> = Object.fromEntries(friends.map((f) => [f.user.id, f]));
+  const pendingIncomingCount = friends.filter((f) => f.status === "pending" && f.requested_by !== user.id).length;
+  const ctxMember = ctxMenu ? members.find((m) => m.id === ctxMenu.snap.id) : undefined;
+  const ctxVoice = ctxMenu ? voiceUsers.find((v) => v.user_id === ctxMenu.snap.id) : undefined;
+  const ctxFriend = ctxMenu ? friendMap[ctxMenu.snap.id] : undefined;
+  const ctxShareKey = ctxVoice
+    ? Object.keys(remoteVideos).find((k) => k.startsWith(`${ctxVoice.user_id}:`))
+    : undefined;
+  const ctxMuted = ctxVoice ? !!mutedPeers[peerKey(ctxVoice.user_id, ctxVoice.client_id)] : false;
+  const ctxCanMute = !!ctxMenu && ctxMenu.snap.id !== user.id && canManage && !!ctxVoice &&
+    ctxMember?.role !== "owner" && !(currentServer?.role === "admin" && ctxMember?.role === "admin");
+  const ctxCanModerate = !!ctxMenu && ctxMenu.snap.id !== user.id && canManage && !!ctxMember && ctxMember.role !== "owner";
+
+  function ctxItem(label: string, onClick: () => void, opts?: { danger?: boolean }) {
+    return (
+      <button
+        type="button"
+        role="menuitem"
+        className={`ctx-menu__item${opts?.danger ? " ctx-menu__item--danger" : ""}`}
+        onClick={() => { setCtxMenu(null); onClick(); }}
+      >
+        {label}
+      </button>
+    );
+  }
+
   const wsBadge =
     wsStatus === "connected" ? { tone: "success" as const, text: "● Conectado" }
     : wsStatus === "connecting" ? { tone: "warning" as const, text: "● Conectando…" }
@@ -2038,6 +2133,20 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           onClick={() => { void openDiscover(); }}
         >
           🧭
+        </button>
+        <button
+          type="button"
+          className="rail-server"
+          title="Amigos"
+          aria-label="Abrir amigos"
+          onClick={() => { setFriendsOpen(true); void loadFriends(); }}
+        >
+          👥
+          {pendingIncomingCount > 0 && (
+            <span className="rail-unread" aria-label={`${pendingIncomingCount} solicitudes pendientes`}>
+              {pendingIncomingCount}
+            </span>
+          )}
         </button>
       </nav>
 
@@ -2180,6 +2289,13 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                         <li
                           key={v.client_id}
                           className={`voice-users__row${(speaking[v.client_id === myClientIdRef.current ? "me" : peerKey(v.user_id, v.client_id)] || !!speakingUsers[peerKey(v.user_id, v.client_id)]) ? " voice-users__row--speaking" : ""}`}
+                          onContextMenu={(e) => openCtxMenu(e, {
+                            id: v.user_id,
+                            username: member?.username ?? "",
+                            display_name: member?.display_name ?? `Usuario ${v.user_id}`,
+                            avatar_url: member?.avatar_url,
+                            name_color: member?.name_color,
+                          })}
                         >
                           <span className={`avatar-wrap${(speaking[v.client_id === myClientIdRef.current ? "me" : peerKey(v.user_id, v.client_id)] || !!speakingUsers[peerKey(v.user_id, v.client_id)]) ? " avatar-wrap--speaking" : ""}`}>
                             <Avatar name={member?.display_name ?? `Usuario ${v.user_id}`} size="sm" src={member?.avatar_url ?? undefined} />
@@ -2311,6 +2427,13 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                   <li
                     key={v.client_id}
                     className={`voice-lobby__user${isSpeaking ? " voice-lobby__user--speaking" : ""}`}
+                    onContextMenu={(e) => openCtxMenu(e, {
+                      id: v.user_id,
+                      username: member?.username ?? "",
+                      display_name: member?.display_name ?? `Usuario ${v.user_id}`,
+                      avatar_url: member?.avatar_url,
+                      name_color: member?.name_color,
+                    })}
                   >
                     <span className={`avatar-wrap${isSpeaking ? " avatar-wrap--speaking" : ""}`}>
                       <Avatar name={member?.display_name ?? `Usuario ${v.user_id}`} size="md" src={member?.avatar_url ?? undefined} />
@@ -2560,7 +2683,21 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                         <span>{formatDay(m.created_at)}</span>
                       </div>
                     )}
-                  <article className={`message${grouped ? " message--grouped" : ""}`}>
+                  <article
+                    className={`message${grouped ? " message--grouped" : ""}`}
+                    onContextMenu={(e) => {
+                      if (!m.author) return;
+                      if ((e.target as HTMLElement).closest(".message__head, .ds-avatar")) {
+                        openCtxMenu(e, {
+                          id: m.author.id,
+                          username: m.author.username,
+                          display_name: m.author.display_name,
+                          avatar_url: m.author.avatar_url,
+                          name_color: m.author.name_color,
+                        });
+                      }
+                    }}
+                  >
                     {grouped ? (
                       <span className="message__gutter" aria-hidden="true">
                         <time className="message__time-hover" dateTime={m.created_at}>
@@ -2709,7 +2846,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
               return order[a.role] - order[b.role];
             })
             .map((m) => (
-              <li key={m.id} className="member-row">
+              <li key={m.id} className="member-row" onContextMenu={(e) => openCtxMenu(e, m)}>
                 <Avatar name={m.display_name} size="sm" src={m.avatar_url ?? undefined} />
                 <div className="member-row__info">
                   <span className="member-row__name" style={m.name_color ? { color: m.name_color } : undefined}>
@@ -3557,6 +3694,131 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           ))}
         </ul>
       </Modal>
+
+      <Modal
+        open={friendsOpen}
+        onClose={() => setFriendsOpen(false)}
+        title="Amigos"
+        footer={
+          <Button type="button" variant="ghost" onClick={() => setFriendsOpen(false)}>Cerrar</Button>
+        }
+      >
+        {modalError && <Alert tone="danger">{modalError}</Alert>}
+        <p className="modal-hint">Agregá amigos desde el menú de click derecho sobre cualquier usuario, en todo DSlite.</p>
+        {friends.length === 0 && <p className="modal-hint">Todavía no tenés amigos. Buscá un usuario en cualquier servidor y hacé click derecho sobre su nombre.</p>}
+        <ul className="discover-list">
+          {friends.map((f) => {
+            const incoming = f.status === "pending" && f.requested_by !== user.id;
+            const outgoing = f.status === "pending" && f.requested_by === user.id;
+            return (
+              <li key={f.user.id} className="discover-row">
+                <Avatar name={f.user.display_name} size="md" src={f.user.avatar_url ?? undefined} />
+                <div className="discover-row__info">
+                  <strong style={f.user.name_color ? { color: f.user.name_color } : undefined}>{f.user.display_name}</strong>
+                  <span>@{f.user.username} · {f.status === "accepted" ? "Amigo" : incoming ? "Te envió solicitud" : "Solicitud enviada"}</span>
+                </div>
+                {incoming && (
+                  <>
+                    <Button type="button" size="sm" onClick={() => { void acceptFriendRequest(f.user.id).then(() => pushToast({ title: "Amigos 🎉", text: `${f.user.display_name} aceptó tu solicitud.`, durationMs: 6000 })).catch(handleError); }}>
+                      Aceptar
+                    </Button>
+                    <Button type="button" variant="ghost" size="sm" onClick={() => { void removeFriend(f.user.id); }}>
+                      Rechazar
+                    </Button>
+                  </>
+                )}
+                {f.status === "accepted" && (
+                  <>
+                    <button
+                      type="button" className="icon-btn" title={`Llamar a ${f.user.display_name}`} aria-label={`Llamar a ${f.user.display_name}`}
+                      onClick={() => { setFriendsOpen(false); void startDmCall({ ...f.user, role: "member" }); }}
+                    >
+                      📞
+                    </button>
+                    <Button type="button" variant="ghost" size="sm" onClick={() => { void removeFriend(f.user.id); }}>
+                      Quitar
+                    </Button>
+                  </>
+                )}
+                {outgoing && (
+                  <Button type="button" variant="ghost" size="sm" onClick={() => { void removeFriend(f.user.id); }}>
+                    Cancelar
+                  </Button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      </Modal>
+
+      {ctxMenu && (
+        <>
+          <div className="ctx-overlay" onMouseDown={() => setCtxMenu(null)} />
+          <div className="ctx-menu" style={{ left: ctxMenu.x, top: ctxMenu.y }} role="menu" onMouseDown={(e) => e.stopPropagation()}>
+            <div className="ctx-menu__header">
+              <Avatar name={ctxMenu.snap.display_name} size="sm" src={ctxMenu.snap.avatar_url ?? undefined} />
+              <div className="ctx-menu__head-info">
+                <strong style={ctxMenu.snap.name_color ? { color: ctxMenu.snap.name_color } : undefined}>{ctxMenu.snap.display_name}</strong>
+                <span>@{ctxMenu.snap.username}{ctxMember ? ` · ${ROLE_LABEL[ctxMember.role]}` : ""}</span>
+              </div>
+            </div>
+            {ctxMenu.snap.id !== user.id && (
+              <>
+                {ctxItem("📞 Llamada directa", () => {
+                  void startDmCall({
+                    id: ctxMenu.snap.id,
+                    username: ctxMenu.snap.username,
+                    display_name: ctxMenu.snap.display_name,
+                    avatar_url: ctxMenu.snap.avatar_url,
+                    name_color: ctxMenu.snap.name_color,
+                    role: ctxMember?.role ?? "member",
+                    can_yell: ctxMember?.can_yell,
+                  });
+                })}
+                {ctxShareKey && ctxItem("🖥️ Ver pantalla", () => {
+                  setHiddenShares((prev) => ({ ...prev, [ctxShareKey]: false }));
+                  setWatchingKey(ctxShareKey);
+                  if (ctxVoice) setSelectedChannelId(ctxVoice.channel_id);
+                })}
+                {ctxCanMute && ctxItem(ctxMuted ? "🔊 Reactivar micrófono de usuario" : "🔇 Silenciar usuario", () => {
+                  void toggleUserMute(ctxMenu.snap.id, !ctxMuted);
+                })}
+                {ctxCanModerate && ctxVoice && ctxItem("➡️ Mover de canal", () => openMoveModal(ctxVoice))}
+                {ctxCanModerate && ctxItem(
+                  ctxMember?.role === "admin" ? "🛡️ Quitar administrador" : "👑 Hacer administrador",
+                  () => { if (ctxMember) void toggleMemberRole(ctxMember); },
+                )}
+                {ctxCanModerate && ctxItem(
+                  ctxMember?.can_yell ? "🗣️ Quitar permiso de yell" : "🗣️ Dar permiso de yell",
+                  () => { if (ctxMember) void toggleYellGrant(ctxMember); },
+                )}
+                {!ctxFriend && ctxItem("👥 Agregar amigo", () => { void sendFriendRequest(ctxMenu.snap.id); })}
+                {ctxFriend?.status === "pending" && ctxFriend.requested_by === user.id &&
+                  ctxItem("👥 Cancelar solicitud enviada", () => { void removeFriend(ctxMenu.snap.id); })}
+                {ctxFriend?.status === "pending" && ctxFriend.requested_by !== user.id &&
+                  ctxItem("👥 Aceptar solicitud de amistad", () => {
+                    void acceptFriendRequest(ctxMenu.snap.id)
+                      .then(() => pushToast({ title: "Amigos 🎉", text: `Ahora ${ctxMenu.snap.display_name} es tu amigo.`, durationMs: 6000 }))
+                      .catch(handleError);
+                  })}
+                {ctxFriend?.status === "accepted" &&
+                  ctxItem("👥 Quitar amistad", () => { void removeFriend(ctxMenu.snap.id); }, { danger: true })}
+                {ctxCanModerate && ctxItem("🚪 Expulsar del servidor", () => {
+                  if (!ctxMember || !currentServer) return;
+                  setConfirm({
+                    title: `¿Expulsar a ${ctxMember.display_name}?`,
+                    body: `@${ctxMember.username} dejará de ser miembro de ${currentServer.name}.`,
+                    action: async () => {
+                      await api.removeMember(currentServer.id, ctxMember.id);
+                      setMembers((prev) => prev.filter((p) => p.id !== ctxMember.id));
+                    },
+                  });
+                }, { danger: true })}
+              </>
+            )}
+          </div>
+        </>
+      )}
 
       <Modal
         open={confirm !== null}

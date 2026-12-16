@@ -4,8 +4,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { db, q } from "../db.js";
 import { authenticate, checkPassword, hashPassword, httpError, signToken } from "../auth.js";
 import { sendPasswordResetEmail } from "../mail.js";
-import { presentSelfUser } from "../presenters.js";
-import { optionalString, requireString } from "../validate.js";
+import { presentSelfUser, presentUser } from "../presenters.js";
+import { optionalString, parseId, requireString } from "../validate.js";
 
 const USERNAME_RE = /^[a-zA-Z0-9_.-]{3,32}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -25,7 +25,11 @@ function publicBaseUrl(request) {
   return `${proto}://${host}`;
 }
 
-export function authRoutes(app) {
+function friendPair(a, b) {
+  return a < b ? [a, b] : [b, a];
+}
+
+export function authRoutes(app, hub) {
   app.post("/auth/register", async (request, reply) => {
     const username = requireString(request.body?.username, "username");
     const email = requireString(request.body?.email, "email").trim().toLowerCase();
@@ -111,6 +115,67 @@ export function authRoutes(app) {
     db.prepare("UPDATE password_resets SET used_at = ? WHERE id = ?").run(now, row.id);
     db.prepare("DELETE FROM password_resets WHERE user_id = ? AND used_at IS NULL").run(row.user_id);
     return reply.send({ ok: true });
+  });
+
+  // ── Amistades ──────────────────────────────────────────────────────────────
+  app.get("/users/me/friends", { preHandler: authenticate }, async (request) => {
+    const rows = db.prepare(`
+      SELECT f.status, f.requested_by, f.created_at,
+             u.id AS friend_id, u.username, u.display_name, u.avatar_url, u.name_color, u.created_at AS friend_created_at
+      FROM friendships f
+      JOIN users u ON u.id = CASE WHEN f.user_a = ? THEN f.user_b ELSE f.user_a END
+      WHERE f.user_a = ? OR f.user_b = ?
+      ORDER BY f.created_at DESC`).all(request.user.id, request.user.id, request.user.id);
+    return rows.map((r) => ({
+      user: presentUser({
+        id: r.friend_id, username: r.username, display_name: r.display_name,
+        avatar_url: r.avatar_url, name_color: r.name_color, created_at: r.friend_created_at,
+      }),
+      status: r.status,
+      requested_by: r.requested_by,
+    }));
+  });
+
+  app.post("/users/:id/friend-request", { preHandler: authenticate }, async (request, reply) => {
+    const targetId = parseId(request.params.id, "user id");
+    if (targetId === request.user.id) throw httpError(400, "No podés agregarte a vos mismo");
+    const target = q.userById.get(targetId);
+    if (!target) throw httpError(404, "Usuario no encontrado");
+    const [a, b] = friendPair(request.user.id, targetId);
+    const existing = db.prepare("SELECT * FROM friendships WHERE user_a = ? AND user_b = ?").get(a, b);
+    if (existing?.status === "accepted") throw httpError(409, "Ya son amigos");
+    if (existing?.requested_by === request.user.id) throw httpError(409, "Ya le enviaste una solicitud");
+    if (existing) {
+      // Me había mandado solicitud a mí: devolverle la solicitud = aceptarla.
+      db.prepare("UPDATE friendships SET status = 'accepted' WHERE user_a = ? AND user_b = ?").run(a, b);
+      hub?.sendToUser(existing.requested_by, "FRIEND_ACCEPTED", { user: presentUser(q.userById.get(request.user.id)) });
+      return reply.send({ status: "accepted", user: presentUser(target) });
+    }
+    db.prepare("INSERT INTO friendships (user_a, user_b, requested_by) VALUES (?, ?, ?)").run(a, b, request.user.id);
+    hub?.sendToUser(targetId, "FRIEND_REQUEST", { user: presentUser(q.userById.get(request.user.id)) });
+    return reply.code(201).send({ status: "pending", user: presentUser(target) });
+  });
+
+  app.post("/users/:id/friend-accept", { preHandler: authenticate }, async (request, reply) => {
+    const targetId = parseId(request.params.id, "user id");
+    const [a, b] = friendPair(request.user.id, targetId);
+    const existing = db.prepare("SELECT * FROM friendships WHERE user_a = ? AND user_b = ?").get(a, b);
+    if (!existing || existing.status !== "pending" || existing.requested_by !== targetId) {
+      throw httpError(404, "No hay una solicitud pendiente de este usuario");
+    }
+    db.prepare("UPDATE friendships SET status = 'accepted' WHERE user_a = ? AND user_b = ?").run(a, b);
+    hub?.sendToUser(targetId, "FRIEND_ACCEPTED", { user: presentUser(q.userById.get(request.user.id)) });
+    return reply.send({ status: "accepted", user: presentUser(q.userById.get(targetId)) });
+  });
+
+  app.delete("/users/:id/friend", { preHandler: authenticate }, async (request, reply) => {
+    const targetId = parseId(request.params.id, "user id");
+    const [a, b] = friendPair(request.user.id, targetId);
+    const existing = db.prepare("SELECT * FROM friendships WHERE user_a = ? AND user_b = ?").get(a, b);
+    if (!existing) throw httpError(404, "No hay una amistad con este usuario");
+    db.prepare("DELETE FROM friendships WHERE user_a = ? AND user_b = ?").run(a, b);
+    hub?.sendToUser(targetId, "FRIEND_REMOVED", { user_id: request.user.id });
+    return reply.code(204).send();
   });
 
   app.get("/users/me", { preHandler: authenticate }, async (request) => {

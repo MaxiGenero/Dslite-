@@ -50,6 +50,12 @@ export interface Member extends User {
   joined_at?: string;
 }
 
+export interface FriendEntry {
+  user: User;
+  status: "pending" | "accepted";
+  requested_by: number;
+}
+
 export interface AuthResponse {
   user: User;
   token: string;
@@ -206,6 +212,12 @@ export const api = {
     request<{ ok: boolean }>("/auth/forgot-password", json({ email })),
   resetPassword: (token: string, newPassword: string) =>
     request<{ ok: boolean }>("/auth/reset-password", json({ token, new_password: newPassword })),
+  listFriends: () => request<FriendEntry[]>("/users/me/friends"),
+  sendFriendRequest: (userId: number) =>
+    request<{ status: string; user: User }>(`/users/${userId}/friend-request`, { method: "POST", body: "{}" }),
+  acceptFriendRequest: (userId: number) =>
+    request<{ status: string; user: User }>(`/users/${userId}/friend-accept`, { method: "POST", body: "{}" }),
+  removeFriend: (userId: number) => request<void>(`/users/${userId}/friend`, { method: "DELETE" }),
   me: () => request<User>("/users/me"),
   updateMe: (displayName: string, nameColor?: string | null) =>
     request<User>("/users/me", {

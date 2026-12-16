@@ -103,7 +103,7 @@ export function buildApp() {
   const hub = new RealtimeHub();
   hub.attach(app.server);
 
-  authRoutes(app);
+  authRoutes(app, hub);
   serverRoutes(app, hub);
   channelRoutes(app, hub);
   messageRoutes(app, hub);
