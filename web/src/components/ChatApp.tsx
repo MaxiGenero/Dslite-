@@ -152,7 +152,10 @@ interface PeerNegotiation {
   polite: boolean;      // ante dos ofertas cruzadas, el "educado" cede la suya
   makingOffer: boolean;
   ignoreOffer: boolean;
-  restarted: boolean;   // ya intentamos un reinicio de ICE tras un fallo
+  initiator: boolean;   // quién inició esta conexión (para recrearla si muere)
+  sendMic: boolean;     // si esta conexión envía mi micrófono (false = solo escuchar, ej. yell cruzado)
+  restartAttempts: number; // reinicios de ICE ya intentados en esta conexión
+  restartTimer?: ReturnType<typeof setTimeout>; // espera tras pasar a "disconnected"
 }
 
 interface ConfirmState {
@@ -348,6 +351,8 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   // "Perfect negotiation" por par: cualquiera de los dos puede renegociar
   // (ej. compartir pantalla con la llamada ya conectada) sin que choquen ofertas.
   const negotiationRef = useRef<Map<string, PeerNegotiation>>(new Map());
+  // Veces que recreamos una conexión muerta por par (tope antes de avisar).
+  const iceRecreateRef = useRef<Map<string, number>>(new Map());
   // STUN/TURN que entrega el servidor (GET /rtc/config). Sin TURN, dos redes
   // que bloquean la conexión directa no se escuchan.
   const iceServersRef = useRef<RTCIceServer[]>(DEFAULT_ICE_SERVERS);
@@ -640,6 +645,8 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       pc.close();
       peersRef.current.delete(key);
     }
+    const neg = negotiationRef.current.get(key);
+    if (neg?.restartTimer) clearTimeout(neg.restartTimer);
     negotiationRef.current.delete(key);
     const pg = peerGainNodesRef.current.get(key);
     if (pg) {
@@ -692,7 +699,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       polite: (myClientIdRef.current ?? 0) < clientId,
       makingOffer: false,
       ignoreOffer: false,
-      restarted: false,
+      initiator,
+      sendMic: opts?.sendMic !== false,
+      restartAttempts: 0,
     };
     negotiationRef.current.set(key, neg);
 
@@ -716,23 +725,58 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       if (e.candidate) sendSignal(clientId, "ice", e.candidate.toJSON());
     };
 
+    // Reconexión ICE por escalones: "disconnected" suele recuperarse solo
+    // en segundos (esperamos 5 s); si pasa a "failed" reiniciamos ICE hasta
+    // 3 veces (la red pudo cambiar: wifi ↔ datos, candidato tardío) y, si
+    // nada funciona, recreamos la conexión desde cero (máx. 2 recreadas
+    // por par; al conectar bien el contador se resetea).
+    const clearRestartTimer = () => {
+      if (neg.restartTimer) {
+        clearTimeout(neg.restartTimer);
+        neg.restartTimer = undefined;
+      }
+    };
+    const attemptIceRestart = () => {
+      clearRestartTimer();
+      if (peersRef.current.get(key) !== pc) return;
+      if (neg.restartAttempts < 3) {
+        neg.restartAttempts += 1;
+        try { pc.restartIce(); } catch { /* la conexión ya se cerró */ }
+        return;
+      }
+      const recreations = iceRecreateRef.current.get(key) ?? 0;
+      const wasInitiator = neg.initiator;
+      const wasSendMic = neg.sendMic;
+      closePeer(key);
+      if (recreations >= 2) {
+        pushToast({
+          title: "Voz sin conexión",
+          text: `No se pudo conectar el audio con ${nameOf(userId)}. Sus redes bloquean la conexión directa: el servidor necesita un TURN configurado (ver DEPLOY.md).`,
+          durationMs: 15000,
+        });
+        return;
+      }
+      iceRecreateRef.current.set(key, recreations + 1);
+      createPeerConnection(userId, clientId, wasInitiator, { sendMic: wasSendMic });
+    };
+
     pc.onconnectionstatechange = () => {
       if (peersRef.current.get(key) !== pc) return;
       const state = pc.connectionState;
       setPeerStatus((prev) => (prev[key] === state ? prev : { ...prev, [key]: state }));
-      if (state === "connected") neg.restarted = false;
-      if (state !== "failed") return;
-      if (!neg.restarted) {
-        // Un reintento: a veces la red cambió (wifi ↔ datos) o un candidato tardó.
-        neg.restarted = true;
-        pc.restartIce();
-        return;
+      if (state === "connected") {
+        neg.restartAttempts = 0;
+        iceRecreateRef.current.delete(key);
+        clearRestartTimer();
+      } else if (state === "disconnected") {
+        clearRestartTimer();
+        neg.restartTimer = setTimeout(() => {
+          neg.restartTimer = undefined;
+          if (peersRef.current.get(key) === pc && pc.connectionState !== "connected") attemptIceRestart();
+        }, 5000);
+      } else if (state === "failed") {
+        attemptIceRestart();
       }
-      pushToast({
-        title: "Voz sin conexión",
-        text: `No se pudo conectar el audio con ${nameOf(userId)}. Sus redes bloquean la conexión directa: el servidor necesita un TURN configurado (ver DEPLOY.md).`,
-        durationMs: 15000,
-      });
     };
 
     pc.ontrack = (e) => {
@@ -977,6 +1021,42 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
         setDmRemoteStream(remote);
         const call = dmCallRef.current;
         if (call && call.phase !== "connected") updateDmCall({ ...call, phase: "connected" });
+      }
+    };
+    // Misma escalera de reconexión ICE que en los canales de voz.
+    let dmRestartAttempts = 0;
+    let dmRestartTimer: ReturnType<typeof setTimeout> | undefined;
+    const dmAttemptRestart = () => {
+      if (dmRestartTimer) {
+        clearTimeout(dmRestartTimer);
+        dmRestartTimer = undefined;
+      }
+      if (dmPcRef.current !== pc) return;
+      if (dmRestartAttempts < 3) {
+        dmRestartAttempts += 1;
+        try { pc.restartIce(); } catch { /* la conexión ya se cerró */ }
+        return;
+      }
+      pushToast({ title: "Llamada sin conexión", text: `No se pudo conectar el audio con ${nameOf(peerUserId)}. Las redes bloquean la conexión directa y el servidor no tiene TURN configurado.` });
+      endDmCall("ended");
+    };
+    pc.onconnectionstatechange = () => {
+      if (dmPcRef.current !== pc) return;
+      const state = pc.connectionState;
+      if (state === "connected") {
+        dmRestartAttempts = 0;
+        if (dmRestartTimer) {
+          clearTimeout(dmRestartTimer);
+          dmRestartTimer = undefined;
+        }
+      } else if (state === "disconnected") {
+        if (dmRestartTimer) clearTimeout(dmRestartTimer);
+        dmRestartTimer = setTimeout(() => {
+          dmRestartTimer = undefined;
+          if (dmPcRef.current === pc && pc.connectionState !== "connected") dmAttemptRestart();
+        }, 5000);
+      } else if (state === "failed") {
+        dmAttemptRestart();
       }
     };
     if (initiator) {
@@ -1550,13 +1630,29 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     forceScrollRef.current = false;
   }, [messages]);
 
-  // ── WebSocket: tiempo real + reconexión simple ─────────────────────────────
+  // ── WebSocket: tiempo real + reconexión con backoff y watchdog ─────────────
   useEffect(() => {
     const token = getToken();
     if (!token) return;
     let ws: WebSocket | null = null;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    let watchdog: ReturnType<typeof setInterval> | undefined;
     let closed = false;
+    let attempt = 0;
+    let lastMsgAt = Date.now();
+
+    // Backoff exponencial con jitter (1s → 30s): al caer el servidor o
+    // cambiar de red no martillamos cada 2s; al conectar (READY) se resetea.
+    function scheduleRetry() {
+      if (closed || retry) return;
+      const base = Math.min(1000 * 2 ** attempt, 30000);
+      attempt += 1;
+      const delay = Math.round(base / 2 + Math.random() * (base / 2));
+      retry = setTimeout(() => {
+        retry = undefined;
+        connect();
+      }, delay);
+    }
 
     const upsertMessage = (m: Message) =>
       setMessages((prev) => {
@@ -1566,14 +1662,29 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
 
     function connect() {
       if (closed) return;
+      // Token vencido (7 días): reintentar para siempre solo parpadea el
+      // badge "sin conexión". Cortamos y volvemos al login.
+      let exp: number | undefined;
+      try {
+        exp = (JSON.parse(atob(token!.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))) as { exp?: number }).exp;
+      } catch { /* token opaco: probamos igual */ }
+      if (exp && exp * 1000 < Date.now()) {
+        onLogout();
+        return;
+      }
       setWsStatus("connecting");
       ws = new WebSocket(websocketUrl(token!));
       wsRef.current = ws;
       ws.onmessage = (e) => {
+        lastMsgAt = Date.now();
         const evt = JSON.parse(String(e.data)) as { type: string; data: unknown };
         const data = evt.data;
         switch (evt.type) {
+          case "PING":
+          case "PONG":
+            break; // señal de vida para el watchdog (lastMsgAt ya se actualizó)
           case "READY": {
+            attempt = 0;
             setWsStatus("connected");
             myClientIdRef.current = (data as { client_id: number }).client_id;
             // Si me reconecto estando en un canal de voz, el socket anterior
@@ -1879,15 +1990,56 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       ws.onclose = () => {
         if (closed) return;
         setWsStatus("disconnected");
-        retry = setTimeout(connect, 2000);
+        if (wsRef.current === ws) wsRef.current = null;
+        scheduleRetry();
       };
       ws.onerror = () => ws?.close();
     }
+
+    // Watchdog: socket zombie (sin mensajes y sin evento close: sleep de la
+    // compu, cambio de red, túnel) → forzar cierre para reconectar; al
+    // reconectar, READY re-entra solo al canal de voz. Con la pestaña oculta
+    // exigimos 120s (los timers se estrangulan en segundo plano).
+    watchdog = setInterval(() => {
+      if (closed) return;
+      const silentFor = Date.now() - lastMsgAt;
+      if (ws?.readyState === WebSocket.OPEN) {
+        if (silentFor > 45_000 && (document.visibilityState === "visible" || silentFor > 120_000)) {
+          ws.close();
+        }
+      } else if (ws?.readyState !== WebSocket.CONNECTING && !retry) {
+        scheduleRetry();
+      }
+    }, 5000);
+
+    // Al volver la red o la ventana a primer plano, reconectar ya en vez de
+    // esperar el próximo intento del backoff.
+    const wakeReconnect = () => {
+      if (closed) return;
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        if (retry) {
+          clearTimeout(retry);
+          retry = undefined;
+        }
+        connect();
+      } else if (
+        ws.readyState === WebSocket.OPEN &&
+        Date.now() - lastMsgAt > 15_000 &&
+        document.visibilityState === "visible"
+      ) {
+        ws.close();
+      }
+    };
+    window.addEventListener("online", wakeReconnect);
+    document.addEventListener("visibilitychange", wakeReconnect);
 
     connect();
     return () => {
       closed = true;
       if (retry) clearTimeout(retry);
+      if (watchdog) clearInterval(watchdog);
+      window.removeEventListener("online", wakeReconnect);
+      document.removeEventListener("visibilitychange", wakeReconnect);
       wsRef.current = null;
       ws?.close();
     };

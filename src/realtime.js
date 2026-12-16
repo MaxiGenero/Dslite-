@@ -60,6 +60,9 @@ export class RealtimeHub {
 
     // Heartbeat: detecta conexiones muertas (como el heartbeat de Discord).
     // Al terminate() se dispara "close", que limpia la voz si estaba conectado.
+    // Además del ping de protocolo mandamos un PING de aplicación: el cliente
+    // lo usa como señal de vida para detectar sockets zombies (red muerta
+    // sin evento close, compu suspendida, etc.) y reconectar por su cuenta.
     const timer = setInterval(() => {
       for (const client of this.clients) {
         if (client.ws.isAlive === false) {
@@ -68,6 +71,9 @@ export class RealtimeHub {
         }
         client.ws.isAlive = false;
         client.ws.ping();
+        if (client.ws.readyState === WebSocket.OPEN) {
+          client.ws.send(JSON.stringify({ type: "PING", data: {} }));
+        }
       }
     }, 30_000);
     timer.unref();
@@ -104,7 +110,8 @@ export class RealtimeHub {
   handleClientMessage(client, raw) {
     let msg;
     try { msg = JSON.parse(String(raw)); } catch { return; }
-    if (msg?.type === "VOICE_JOIN") this.joinVoice(client, msg.data ?? {});
+    if (msg?.type === "PING") this.send(client, "PONG", {});
+    else if (msg?.type === "VOICE_JOIN") this.joinVoice(client, msg.data ?? {});
     else if (msg?.type === "VOICE_LEAVE") this.leaveVoice(client);
     else if (msg?.type === "YELL_START") this.startYell(client, msg.data ?? {});
     else if (msg?.type === "YELL_STOP") this.stopYell(client);
