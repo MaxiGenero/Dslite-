@@ -64,6 +64,8 @@ interface AudioSettings {
   echoCancellation: boolean;
   noiseSuppression: boolean;
   autoGainControl: boolean;
+  voiceJoinSound: boolean; // tonito cuando alguien entra a un canal de voz
+  voiceLeaveSound: boolean; // tonito cuando alguien sale de un canal de voz
   pttEnabled: boolean; // push-to-talk en vez de micrófono abierto
   muteKey: string; // combo tipo "Control+Shift+M" ("" = sin atajo)
   pttKey: string; // combo para hablar manteniéndola pulsada
@@ -80,6 +82,8 @@ const DEFAULT_AUDIO: AudioSettings = {
   echoCancellation: true,
   noiseSuppression: true,
   autoGainControl: true,
+  voiceJoinSound: true,
+  voiceLeaveSound: true,
   pttEnabled: false,
   muteKey: "",
   pttKey: "V",
@@ -674,6 +678,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   }
 
   function leaveVoice() {
+    if (joinedVoiceRef.current) playTone("leave");
     deactivateYell();
     setYellToggleOn(false);
     stopScreenShare();
@@ -729,6 +734,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
         ensureAnalyser("me", voiceMicChainRef.current.gain);
       }
       sendWs("VOICE_JOIN", { server_id: serverId, channel_id: channel.id });
+      playTone("join");
     } catch (err) {
       const denied = err instanceof Error && err.name === "NotAllowedError";
       setVoiceError(
@@ -919,6 +925,37 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       }
     } catch {
       // Señalización tardía/duplicada: se ignora.
+    }
+  }
+
+  // Tonitos de presencia en canales de voz (sintetizados, sin archivos).
+  function playTone(kind: "join" | "leave", force = false) {
+    if (!force) {
+      if (kind === "join" && !audioSettings.voiceJoinSound) return;
+      if (kind === "leave" && !audioSettings.voiceLeaveSound) return;
+    }
+    try {
+      const ctx = new AudioContext();
+      if (ctx.state === "suspended") void ctx.resume().catch(() => undefined);
+      const notes = kind === "join" ? [659.25, 880] : [880, 659.25];
+      const t0 = ctx.currentTime;
+      notes.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        osc.type = "sine";
+        osc.frequency.value = freq;
+        const g = ctx.createGain();
+        const start = t0 + i * 0.11;
+        g.gain.setValueAtTime(0.0001, start);
+        g.gain.exponentialRampToValueAtTime(0.18, start + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, start + 0.16);
+        osc.connect(g);
+        g.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.2);
+        if (i === notes.length - 1) osc.onended = () => { void ctx.close().catch(() => undefined); };
+      });
+    } catch {
+      // Sin WebAudio disponible: silencio.
     }
   }
 
@@ -1531,12 +1568,14 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
               break;
             }
             if (d.joined) {
+              if (d.user_id !== user.id) playTone("join");
               setVoiceUsers((prev) =>
                 prev.some((v) => v.client_id === d.client_id)
                   ? prev
                   : [...prev, { user_id: d.user_id, client_id: d.client_id, channel_id: d.channel_id }],
               );
             } else {
+              if (d.user_id !== user.id) playTone("leave");
               setVoiceUsers((prev) => prev.filter((v) => v.client_id !== d.client_id));
               closePeer(peerKey(d.user_id, d.client_id));
               setSpeakingUsers((prev) => {
@@ -3157,6 +3196,28 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             value={audioSettings.remoteVolume}
             onChange={(e) => setAudioSettings((s) => ({ ...s, remoteVolume: parseFloat(e.target.value) }))}
           />
+
+          <Checkbox
+            label="Sonido al entrar a un canal de voz"
+            description="Un tonito cuando alguien entra a un canal de voz de este servidor (y cuando entrás vos)."
+            checked={audioSettings.voiceJoinSound}
+            onChange={(e) => setAudioSettings((s) => ({ ...s, voiceJoinSound: e.target.checked }))}
+          />
+          <Checkbox
+            label="Sonido al salir de un canal de voz"
+            description="Un tonito cuando alguien sale (y cuando salís vos)."
+            checked={audioSettings.voiceLeaveSound}
+            onChange={(e) => setAudioSettings((s) => ({ ...s, voiceLeaveSound: e.target.checked }))}
+          />
+          <Button
+            type="button" variant="secondary" size="sm"
+            onClick={() => {
+              playTone("join", true);
+              setTimeout(() => playTone("leave", true), 450);
+            }}
+          >
+            🔊 Probar sonidos
+          </Button>
 
           <Checkbox
             label="Cancelación de eco"
