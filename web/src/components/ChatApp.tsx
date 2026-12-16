@@ -112,6 +112,17 @@ function comboFromEvent(e: globalThis.KeyboardEvent): string | null {
   return [...mods, k].join("+");
 }
 
+function toAccelerator(combo: string): string | null {
+  if (!combo) return null;
+  return combo.split("+").map((p) => {
+    if (p === "Control") return "Ctrl";
+    if (p === "Meta") return "Super";
+    if (/^[A-Z]$/.test(p)) return `Key${p}`;
+    if (/^\d$/.test(p)) return `Digit${p}`;
+    return p;
+  }).join("+");
+}
+
 function isEditableTarget(e: globalThis.KeyboardEvent): boolean {
   const t = e.target as HTMLElement | null;
   return !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
@@ -326,6 +337,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const stageRef = useRef<HTMLDivElement | null>(null);
   const voiceUsersRef = useRef<VoiceUser[]>([]);
   const yellActiveRef = useRef(false);
+  const inTauriGlobalRef = useRef(false);
   const micAudioSeenRef = useRef<Set<string>>(new Set());
   const voiceMicChainRef = useRef<{ stream: MediaStream; gain: GainNode } | null>(null);
   const dmMicChainRef = useRef<{ stream: MediaStream; gain: GainNode } | null>(null);
@@ -1238,6 +1250,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
         return;
       }
       if (e.repeat || isEditableTarget(e)) return;
+      // En la app de escritorio los atajos los maneja el registro global del
+      // sistema (funciona con la ventana en bandeja); no duplicar acá.
+      if (inTauriGlobalRef.current) return;
       const combo = comboFromEvent(e);
       if (!combo) return;
       if (audioSettings.yellToggleKey && combo === audioSettings.yellToggleKey) {
@@ -1269,6 +1284,50 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     // toggleMute/toggleDmMute leen estado del render actual (incluidos en deps).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [capturingKey, audioSettings.muteKey, audioSettings.pttKey, audioSettings.pttEnabled, audioSettings.yellToggleKey, audioSettings.yellPttKey, muted, deafened, forcedMute, dmMuted, dmDeafened]);
+
+  // Atajos globales del sistema (solo app de escritorio): funcionan con la
+  // ventana oculta en la bandeja o minimizada. Al grabar una tecla nueva se
+  // desregistra temporalmente ese slot para capturarla en el front.
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    (async () => {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const { listen } = await import("@tauri-apps/api/event");
+        await invoke("set_hotkeys", {
+          muteKey: capturingKey === "mute" ? null : toAccelerator(audioSettings.muteKey),
+          pttKey: capturingKey === "ptt" ? null : toAccelerator(audioSettings.pttKey),
+          yellToggleKey: capturingKey === "yell-toggle" ? null : toAccelerator(audioSettings.yellToggleKey),
+          yellPttKey: capturingKey === "yell-ptt" ? null : toAccelerator(audioSettings.yellPttKey),
+        });
+        if (cancelled) return;
+        inTauriGlobalRef.current = true;
+        unlisten = await listen<{ id: string; state: string }>("hotkey", (e) => {
+          const { id, state } = e.payload;
+          if (id === "mute" && state === "pressed") {
+            if (dmCallRef.current) toggleDmMute();
+            else if (joinedVoiceRef.current) toggleMute();
+          } else if (id === "ptt") {
+            setPttHeld(state === "pressed");
+          } else if (id === "yell-toggle" && state === "pressed" && joinedVoiceRef.current) {
+            setYellToggleOn((v) => !v);
+          } else if (id === "yell-ptt") {
+            setYellHeld(state === "pressed");
+          }
+        });
+      } catch (err) {
+        console.warn("[hotkeys] no se pudieron registrar los atajos globales", err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+    // toggleMute/toggleDmMute leen estado del render actual (incluidos en deps).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [audioSettings.muteKey, audioSettings.pttKey, audioSettings.yellToggleKey, audioSettings.yellPttKey, capturingKey, muted, deafened, forcedMute, dmMuted, dmDeafened]);
 
   // Nivel de audio en vivo: marca quién está hablando (propio y remotos).
   useEffect(() => {
