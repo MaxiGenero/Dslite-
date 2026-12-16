@@ -95,10 +95,34 @@ function normalizeServerUrl(raw: string): string {
   return s;
 }
 
+const DEAD_HOST_SUFFIXES = [".onrender.com", ".loca.lt", ".trycloudflare.com"];
+
+function isDeadLegacyUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname;
+    return DEAD_HOST_SUFFIXES.some((s) => host === s.slice(1) || host.endsWith(s));
+  } catch {
+    return false;
+  }
+}
+
 export function getServerUrl(): string {
+  // Instalador oficial: el servidor compilado (VITE_API_URL) siempre manda
+  // sobre cualquier URL guardada en versiones anteriores.
+  const envUrl = normalizeServerUrl(import.meta.env.VITE_API_URL ?? "");
+  if (envUrl) return envUrl;
   const stored = storageGet(SERVER_KEY, LEGACY_KEYS.serverUrl);
-  if (stored !== null) return normalizeServerUrl(stored);
-  return normalizeServerUrl(import.meta.env.VITE_API_URL ?? "");
+  if (stored !== null) {
+    const normalized = normalizeServerUrl(stored);
+    // URLs temporales/muertas (túneles, Render suspendido) se descartan solas.
+    if (normalized && isDeadLegacyUrl(normalized)) {
+      localStorage.removeItem(SERVER_KEY);
+      localStorage.removeItem(LEGACY_KEYS.serverUrl);
+      return "";
+    }
+    return normalized;
+  }
+  return "";
 }
 
 export function setServerUrl(url: string): void {
