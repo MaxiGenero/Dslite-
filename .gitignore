@@ -4,6 +4,7 @@ data/*.db-wal
 data/*.db-shm
 .env
 web/dist/
+.impeccable/config.local.json
 desktop/src-tauri/target/
 # Claves de firma de actualizaciones: NUNCA en el repo.
 *.key
