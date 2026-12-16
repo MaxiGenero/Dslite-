@@ -1,7 +1,7 @@
 {
   "name": "dslite-desktop",
   "private": true,
-  "version": "0.6.1",
+  "version": "0.7.0",
   "type": "module",
   "description": "App de escritorio de DSlite (Tauri): carga el front compilado y se conecta a tu servidor.",
   "scripts": {

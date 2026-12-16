@@ -1,6 +1,6 @@
 [package]
 name = "dslite-desktop"
-version = "0.6.1"
+version = "0.7.0"
 description = "DSlite — app de escritorio (cliente del servidor)"
 edition = "2021"
 
@@ -10,6 +10,6 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
