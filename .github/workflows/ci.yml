@@ -1,0 +1,53 @@
+# CI: tests unitarios + build del front + smoke end-to-end de la API.
+# Corre en cada push y pull request. El smoke levanta el servidor con una
+# base SQLite temporaria y lo prueba por HTTP/WebSocket real.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+
+      - name: Instalar dependencias (API)
+        run: npm ci
+
+      - name: Instalar dependencias (web)
+        run: npm ci --prefix web
+
+      - name: Tests unitarios (TURN/ICE)
+        run: npm test
+
+      - name: Build del front
+        run: npm run build --prefix web
+
+      - name: Smoke de la API (servidor real + base temporaria)
+        env:
+          DATABASE_PATH: /tmp/dslite-ci.db
+          PORT: "3100"
+          HOST: "127.0.0.1"
+          JWT_SECRET: ci-test-secret
+        run: |
+          node src/server.js > /tmp/dslite-server.log 2>&1 &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID || true" EXIT
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:3100/health && break
+            sleep 1
+          done
+          BASE=http://127.0.0.1:3100 npm run smoke

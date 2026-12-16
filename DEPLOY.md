@@ -4,6 +4,26 @@ Todo corre en **un solo proceso**: la API en `$PORT` sirve además el front
 compilado (`web/dist` lo genera el `Dockerfile`). No hay que configurar nada
 del front en el hosting: mismo origen, WebSocket incluido.
 
+## Opción principal — Fly.io (producción actual, persistente)
+
+Es el servidor que está en vivo hoy (`https://dslite.fly.dev`): máquina
+`shared-cpu-1x` 256 MB siempre encendida + volumen de 3 GB con la SQLite
+(`DATABASE_PATH=/app/data/app.db`), HTTPS automático y WebSocket. Costo
+esperado ~US$2,7/mes, cubierto por el crédito mensual del plan Free al
+cargar una tarjeta de verificación. La config vive en `fly.toml`:
+
+```bash
+fly apps create dslite
+fly volumes create dslite_data --size 3 --region iad -a dslite --yes
+fly secrets set JWT_SECRET=$(openssl rand -hex 32) \
+  APP_PUBLIC_URL=https://dslite.fly.dev -a dslite
+fly deploy            # desde la raíz del repo; GitHub Actions no despliega a Fly
+```
+
+Datos seguros: al agregar tarjeta desaparece el límite de paradas a los
+5 minutos del crédito inicial sin tarjeta. Actualizar = `fly deploy` tras
+cada cambio (Fly no escucha pushes de GitHub: el deploy es manual/CI).
+
 ## Opción A — Render (gratis, sin tarjeta)
 
 1. Subí este proyecto a un repo de GitHub (incluido `Dockerfile` y `render.yaml`).
@@ -156,10 +176,13 @@ TURN_CREDENTIAL=contraseña
 Incluí las variantes `?transport=tcp` y `turns:` en el 443 si el servicio
 las ofrece: atraviesan firewalls que bloquean UDP.
 
-**En Render:** el servicio → **Environment** → agregar las variables (el
-`render.yaml` ya las declara). Ojo: en el plan free **cada deploy borra la
-base** (usuarios, servidores, mensajes); si no querés perderla ahora,
-guardá sin redeployar y se aplican en el próximo deploy.
+**En Fly (producción):**
+`fly secrets set CLOUDFLARE_TURN_KEY_ID=... CLOUDFLARE_TURN_API_TOKEN=... -a dslite`
+(o dashboard → Secrets). **En Render:** servicio → **Environment** → agregar
+las variables (el `render.yaml` ya las declara). Ojo: en el plan free de
+Render **cada deploy borra la base** (usuarios, servidores, mensajes); si
+no querés perderla ahora, guardá sin redeployar y se aplican en el próximo
+deploy.
 
 La app las toma de `GET /rtc/config` (solo usuarios logueados) al entrar a
 un canal de voz o a una llamada. En el canal, al lado de cada persona se ve
