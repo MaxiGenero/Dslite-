@@ -169,8 +169,8 @@ fn start_mixer_naming_thread() {
             return;
         }
         let my_pid = std::process::id();
-        let display_name = windows_core::HSTRING::from("DSlite");
-        let icon_path = windows_core::HSTRING::from(exe_path.as_str());
+        let display_name = windows::core::HSTRING::from("DSlite");
+        let icon_path = windows::core::HSTRING::from(exe_path.as_str());
         let mut applied: HashMap<u32, Instant> = HashMap::new();
 
         loop {
@@ -196,7 +196,7 @@ fn start_mixer_naming_thread() {
 
             unsafe {
                 if let Ok(enumerator) =
-                    windows_core::create_instance::<IMMDeviceEnumerator>(&MMDeviceEnumerator)
+                    windows::core::create_instance::<IMMDeviceEnumerator>(&MMDeviceEnumerator)
                 {
                     if let Ok(device) =
                         enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia)

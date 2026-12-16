@@ -117,6 +117,11 @@ function toAccelerator(combo: string): string | null {
   return combo.split("+").map((p) => {
     if (p === "Control") return "Ctrl";
     if (p === "Meta") return "Super";
+    // Teclas de teclado en español: el parser de atajos no conoce "Ñ" ni "|"
+    // (no son códigos físicos); su posición física es Semicolon / Backslash
+    // (en Windows la VK de esa posición ES la Ñ / la | en layout español).
+    if (p === "Ñ") return "Semicolon";
+    if (p === "|") return "Backslash";
     if (/^[A-Z]$/.test(p)) return `Key${p}`;
     if (/^\d$/.test(p)) return `Digit${p}`;
     return p;
@@ -1437,6 +1442,11 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   // segundo plano. Al grabar una tecla nueva se desregistra temporalmente
   // ese slot para capturarla en el front. La tecla de PTT solo se registra
   // si el push-to-talk está activado.
+  // Y clave: los atajos globales SOLO se registran mientras estás en una
+  // llamada (canal de voz o directa). Fuera de la llamada las teclas quedan
+  // totalmente libres en las demás apps (un registro global se las traga
+  // aunque la app esté en la bandeja). Todas las acciones ya exigían estar
+  // en llamada, así que no se pierde nada.
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
     let unlisten: (() => void) | undefined;
@@ -1445,11 +1455,12 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       try {
         const { invoke } = await import("@tauri-apps/api/core");
         const { listen } = await import("@tauri-apps/api/event");
+        const inCall = joinedVoiceId !== null || dmCall !== null;
         const errors = await invoke<string[]>("set_hotkeys", {
-          muteKey: capturingKey === "mute" ? null : toAccelerator(audioSettings.muteKey),
-          pttKey: !audioSettings.pttEnabled || capturingKey === "ptt" ? null : toAccelerator(audioSettings.pttKey),
-          yellToggleKey: capturingKey === "yell-toggle" ? null : toAccelerator(audioSettings.yellToggleKey),
-          yellPttKey: capturingKey === "yell-ptt" ? null : toAccelerator(audioSettings.yellPttKey),
+          muteKey: !inCall || capturingKey === "mute" ? null : toAccelerator(audioSettings.muteKey),
+          pttKey: !inCall || !audioSettings.pttEnabled || capturingKey === "ptt" ? null : toAccelerator(audioSettings.pttKey),
+          yellToggleKey: !inCall || capturingKey === "yell-toggle" ? null : toAccelerator(audioSettings.yellToggleKey),
+          yellPttKey: !inCall || capturingKey === "yell-ptt" ? null : toAccelerator(audioSettings.yellPttKey),
         });
         if (cancelled) return;
         if (errors && errors.length > 0) {
@@ -1479,7 +1490,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       unlisten?.();
       inTauriGlobalRef.current = false;
     };
-  }, [audioSettings.muteKey, audioSettings.pttKey, audioSettings.pttEnabled, audioSettings.yellToggleKey, audioSettings.yellPttKey, capturingKey]);
+  }, [audioSettings.muteKey, audioSettings.pttKey, audioSettings.pttEnabled, audioSettings.yellToggleKey, audioSettings.yellPttKey, capturingKey, joinedVoiceId, dmCall?.callId]);
 
   // Icono de la bandeja segun el estado del microfono (solo escritorio):
   // normal / muteado (microfono con barra roja) / ensordecido (bocina con barra).
