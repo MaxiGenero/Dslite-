@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import WebSocket from "ws";
 
 const BASE = process.env.BASE || "http://127.0.0.1:3000";
+const WS_BASE = BASE.replace(/^http/, "ws");
 const suffix = Date.now().toString(36);
 
 function assert(cond, msg) {
@@ -61,7 +62,7 @@ const invite = await api("POST", `/servers/${server.data.id}/members`, {
 assert(invite.status === 201, "ana invita a beto");
 
 const wsEvents = [];
-const ws = new WebSocket(`ws://127.0.0.1:3000/ws?token=${b.data.token}`);
+const ws = new WebSocket(`${WS_BASE}/ws?token=${b.data.token}`);
 ws.on("message", (raw) => wsEvents.push(JSON.parse(raw.toString())));
 await new Promise((resolve, reject) => { ws.on("open", resolve); ws.on("error", reject); });
 await new Promise((r) => setTimeout(r, 200));
@@ -87,7 +88,7 @@ assert(del.status === 204, "autor borra su mensaje");
 console.log("7) Voz: presencia + señalización WebRTC (sin audio real)");
 // ana también conecta por WS (beto ya tiene su socket abierto desde el paso 4).
 const anaEvents = [];
-const anaWs = new WebSocket(`ws://127.0.0.1:3000/ws?token=${a.data.token}`);
+const anaWs = new WebSocket(`${WS_BASE}/ws?token=${a.data.token}`);
 anaWs.on("message", (raw) => anaEvents.push(JSON.parse(raw.toString())));
 await new Promise((resolve, reject) => { anaWs.on("open", resolve); anaWs.on("error", reject); });
 await new Promise((r) => setTimeout(r, 200));
@@ -158,7 +159,7 @@ assert(
 
 // Una sola sesión de voz por usuario: si ana entra desde otro socket,
 // el servidor expulsa al primero (si no, se escucha a sí misma).
-const anaWs2 = new WebSocket(`ws://127.0.0.1:3000/ws?token=${a.data.token}`);
+const anaWs2 = new WebSocket(`${WS_BASE}/ws?token=${a.data.token}`);
 await new Promise((resolve, reject) => { anaWs2.on("open", resolve); anaWs2.on("error", reject); });
 await new Promise((r) => setTimeout(r, 200));
 anaWs2.send(JSON.stringify({
@@ -189,7 +190,7 @@ assert(
 console.log("8) Invitación a canal de voz + llamada directa entre usuarios");
 const outsider = await api("POST", "/auth/register", { body: { username: `outsider_${suffix}`, email: `outsider_${suffix}@test.local`, password: "password123" } });
 const outEvents = [];
-const outWs = new WebSocket(`ws://127.0.0.1:3000/ws?token=${outsider.data.token}`);
+const outWs = new WebSocket(`${WS_BASE}/ws?token=${outsider.data.token}`);
 outWs.on("message", (raw) => outEvents.push(JSON.parse(raw.toString())));
 await new Promise((resolve, reject) => { outWs.on("open", resolve); outWs.on("error", reject); });
 await new Promise((r) => setTimeout(r, 200));
@@ -280,8 +281,9 @@ const forgot = await api("POST", "/auth/forgot-password", { body: { email: reset
 assert(forgot.status === 200, "forgot con email real genera el link");
 
 // Sin SMTP configurado, el mail queda en el outbox local (fallback de desarrollo).
+const DB_PATH = process.env.DATABASE_PATH || path.join(process.cwd(), "data", "app.db");
 function tokenFromLatestEmail() {
-  const outbox = path.join(process.cwd(), "data", "dev-outbox");
+  const outbox = path.join(path.dirname(DB_PATH), "dev-outbox");
   const file = readdirSync(outbox).filter((f) => f.endsWith(".eml")).sort().pop();
   const eml = readFileSync(path.join(outbox, file), "utf8");
   const m = eml.match(/token=([A-Za-z0-9_-]+)/);
@@ -303,7 +305,7 @@ assert(reuseToken.status === 401, "el link no sirve dos veces");
 
 await api("POST", "/auth/forgot-password", { body: { email: resetEmail } });
 const token2 = tokenFromLatestEmail();
-const dbx = new DatabaseSync(path.join(process.cwd(), "data", "app.db"));
+const dbx = new DatabaseSync(DB_PATH);
 dbx.prepare("UPDATE password_resets SET expires_at = '2000-01-01T00:00:00.000Z' WHERE token_hash = ?")
   .run(createHash("sha256").update(token2).digest("hex"));
 dbx.close();
@@ -369,11 +371,11 @@ const admMuteAdmin = await api("POST", `/servers/${srv14.data.id}/members/${usrU
 assert(admMuteAdmin.status === 403, "un administrador no puede silenciar a otro administrador → 403");
 
 const own14Events = [];
-const ownWs14 = new WebSocket(`ws://127.0.0.1:3000/ws?token=${ownU.data.token}`);
+const ownWs14 = new WebSocket(`${WS_BASE}/ws?token=${ownU.data.token}`);
 ownWs14.on("message", (raw) => own14Events.push(JSON.parse(raw.toString())));
 await new Promise((resolve, reject) => { ownWs14.on("open", resolve); ownWs14.on("error", reject); });
 const usr14Events = [];
-const usrWs14 = new WebSocket(`ws://127.0.0.1:3000/ws?token=${usrU.data.token}`);
+const usrWs14 = new WebSocket(`${WS_BASE}/ws?token=${usrU.data.token}`);
 usrWs14.on("message", (raw) => usr14Events.push(JSON.parse(raw.toString())));
 await new Promise((resolve, reject) => { usrWs14.on("open", resolve); usrWs14.on("error", reject); });
 await new Promise((r) => setTimeout(r, 250));
@@ -428,7 +430,7 @@ const badYellBody = await api("PATCH", `/servers/${srv14.data.id}/members/${yell
 assert(badYellBody.status === 400, "can_yell no boolean → 400");
 
 async function openSocket(token, events) {
-  const sock = new WebSocket(`ws://127.0.0.1:3000/ws?token=${token}`);
+  const sock = new WebSocket(`${WS_BASE}/ws?token=${token}`);
   sock.on("message", (raw) => events.push(JSON.parse(raw.toString())));
   await new Promise((resolve, reject) => { sock.on("open", resolve); sock.on("error", reject); });
   await new Promise((r) => setTimeout(r, 250));
