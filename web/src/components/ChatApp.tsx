@@ -234,6 +234,10 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const [yellActive, setYellActive] = useState(false);
   const [yellUsers, setYellUsers] = useState<Record<string, boolean>>({});
   const [hiddenShares, setHiddenShares] = useState<Record<string, boolean>>({});
+  const [screenVolumes, setScreenVolumes] = useState<Record<number, number>>(() => {
+    try { return JSON.parse(localStorage.getItem("dslite.screenVolumes") || "{}") as Record<number, number>; }
+    catch { return {}; }
+  });
   const [friends, setFriends] = useState<FriendEntry[]>([]);
   const [friendsOpen, setFriendsOpen] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; snap: ContextSnap } | null>(null);
@@ -454,7 +458,10 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
 
   function applyAudioOutput(el: HTMLAudioElement | null) {
     if (!el) return;
-    el.volume = audioSettings.remoteVolume;
+    // El audio de pantalla tiene su propio regulador por persona; el resto
+    // de las voces usa el volumen general de voces.
+    const screenOwner = el.dataset.screenOwner;
+    el.volume = screenOwner ? (screenVolumes[Number(screenOwner)] ?? 1) : audioSettings.remoteVolume;
     const setSink = (el as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }).setSinkId;
     if (setSink && audioSettings.outputDeviceId) {
       void setSink.call(el, audioSettings.outputDeviceId).catch(() => undefined);
@@ -464,6 +471,10 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   useEffect(() => {
     localStorage.setItem(AUDIO_KEY, JSON.stringify(audioSettings));
   }, [audioSettings]);
+
+  useEffect(() => {
+    try { localStorage.setItem("dslite.screenVolumes", JSON.stringify(screenVolumes)); } catch { /* sin storage */ }
+  }, [screenVolumes]);
 
   useEffect(() => {
     const ctx = audioCtxRef.current;
@@ -477,7 +488,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     document.querySelectorAll<HTMLAudioElement>("audio[data-voice-volume]").forEach((el) => applyAudioOutput(el));
     // Se reaplica al montar audios nuevos (cambio de canal/llamada).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [audioSettings.remoteVolume, audioSettings.outputDeviceId, joinedVoiceId, dmCall?.callId]);
+  }, [audioSettings.remoteVolume, audioSettings.outputDeviceId, screenVolumes, joinedVoiceId, dmCall?.callId]);
 
   async function loadIceServers() {
     try {
@@ -2536,6 +2547,20 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                       </span>
                       <span style={focusedColor ? { color: focusedColor } : undefined}>{focusedName}</span>
                       <span className="voice-stage__spacer" />
+                      {focusedShareKey !== "me" && (
+                        <input
+                          type="range"
+                          className="voice-stage__volume"
+                          min={0} max={100} step={1}
+                          value={Math.round((screenVolumes[Number(focusedShareKey.split(":")[0])] ?? 1) * 100)}
+                          aria-label="Volumen de esta transmisión"
+                          title="Volumen de esta transmisión"
+                          onChange={(e) => {
+                            const uid = Number(focusedShareKey.split(":")[0]);
+                            setScreenVolumes((prev) => ({ ...prev, [uid]: parseFloat(e.target.value) / 100 }));
+                          }}
+                        />
+                      )}
                       <button
                         type="button" className="icon-btn" title="Pantalla completa" aria-label="Ver en pantalla completa"
                         onClick={() => {
@@ -2596,6 +2621,17 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                             onClick={() => setHiddenShares((prev) => ({ ...prev, [key]: true }))}
                           >
                             🙈
+                          </button>
+                          <button
+                            type="button" className="icon-btn voice-video-tile__vol"
+                            title={(screenVolumes[Number(key.split(":")[0])] ?? 1) === 0 ? `Escuchar la pantalla de ${nameOf(Number(key.split(":")[0]))}` : `Silenciar la pantalla de ${nameOf(Number(key.split(":")[0]))}`}
+                            aria-label={(screenVolumes[Number(key.split(":")[0])] ?? 1) === 0 ? `Escuchar la pantalla de ${nameOf(Number(key.split(":")[0]))}` : `Silenciar la pantalla de ${nameOf(Number(key.split(":")[0]))}`}
+                            onClick={() => {
+                              const uid = Number(key.split(":")[0]);
+                              setScreenVolumes((prev) => ({ ...prev, [uid]: (prev[uid] ?? 1) === 0 ? 1 : 0 }));
+                            }}
+                          >
+                            {(screenVolumes[Number(key.split(":")[0])] ?? 1) === 0 ? "🔇" : "🔊"}
                           </button>
                         </div>
                       );
@@ -2938,6 +2974,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             autoPlay
             muted={deafened}
             data-voice-volume="true"
+            data-screen-owner={key.split(":")[0]}
             ref={(el) => {
               if (el && el.srcObject !== stream) el.srcObject = stream;
               applyAudioOutput(el);

@@ -983,6 +983,8 @@
 .voice-stage__spacer { flex: 1; }
 .voice-video-tile__main { display: block; width: 100%; background: none; border: 0; padding: 0; cursor: pointer; }
 .voice-video-tile__hide { position: absolute; top: 6px; right: 6px; z-index: 1; background: rgb(0 0 0 / 0.6); border-radius: var(--ds-radius-full); }
+.voice-video-tile__vol { position: absolute; top: 6px; left: 6px; z-index: 1; background: rgb(0 0 0 / 0.6); border-radius: var(--ds-radius-full); }
+.voice-stage__volume { width: 6rem; accent-color: var(--ds-color-brand-500); cursor: pointer; }
 .voice-lobby__share-btn {
   border: var(--ds-border-width) solid var(--ds-color-brand-500);
   background: var(--ds-color-info-bg);
