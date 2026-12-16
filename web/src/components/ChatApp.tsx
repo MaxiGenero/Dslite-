@@ -179,6 +179,34 @@ function initials(name: string): string {
   return name.trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase()).join("") || "?";
 }
 
+// Micrófono / bocina de estado: silenciado se muestra el MISMO glifo con una
+// barra diagonal roja (nunca el emoji de bocina muteada para el micrófono).
+function MicIcon({ off = false }: { off?: boolean }) {
+  return (
+    <svg className="state-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="9" y="2.5" width="6" height="11" rx="3" fill="currentColor" stroke="none" opacity={off ? 0.45 : 1} />
+      <path d="M5.5 11a6.5 6.5 0 0 0 13 0" />
+      <path d="M12 17.5V21M8.5 21h7" />
+      {off && <path d="M4 3.5L20 20.5" stroke="#e5322d" strokeWidth="2.4" />}
+    </svg>
+  );
+}
+
+function SpeakerIcon({ off = false }: { off?: boolean }) {
+  return (
+    <svg className="state-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4 9.5v5h3.5L13 19V5L7.5 9.5H4z" fill="currentColor" stroke="none" opacity={off ? 0.45 : 1} />
+      {!off && (
+        <>
+          <path d="M16 9a4.2 4.2 0 0 1 0 6" />
+          <path d="M18.6 6.4a8 8 0 0 1 0 11.2" />
+        </>
+      )}
+      {off && <path d="M4 3.5L20 20.5" stroke="#e5322d" strokeWidth="2.4" />}
+    </svg>
+  );
+}
+
 function msgDate(raw: string): Date {
   // SQLite guarda "YYYY-MM-DD HH:MM:SS" en UTC: lo parseamos como tal.
   return new Date(raw.includes("T") ? raw : `${raw.replace(" ", "T")}Z`);
@@ -338,6 +366,10 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const voiceUsersRef = useRef<VoiceUser[]>([]);
   const yellActiveRef = useRef(false);
   const inTauriGlobalRef = useRef(false);
+  // Acción a ejecutar ante un atajo global: se actualiza en cada render para
+  // que el listener (registrado una sola vez por cambio de teclas) siempre
+  // llame a los toggles con el estado actual, sin re-registrar todo.
+  const hotkeyActionRef = useRef<(id: string, state: string) => void>(() => undefined);
   const micAudioSeenRef = useRef<Set<string>>(new Set());
   const voiceMicChainRef = useRef<{ stream: MediaStream; gain: GainNode } | null>(null);
   const dmMicChainRef = useRef<{ stream: MediaStream; gain: GainNode } | null>(null);
@@ -870,12 +902,16 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   // según mute/ensordecer/forzado/PTT (única fuente de verdad).
   function toggleMute() {
     if (deafened || forcedMute) return;
-    setMuted((v) => !v);
+    const next = !muted;
+    setMuted(next);
+    playTone(next ? "mute" : "unmute");
   }
 
   function toggleDeafen() {
     // Ensordecer = no escuchar a nadie y micrófono apagado (estilo Discord).
-    setDeafened((v) => !v);
+    const next = !deafened;
+    setDeafened(next);
+    playTone(next ? "deafen" : "undeafen");
   }
 
   // ── Notificaciones toast ───────────────────────────────────────────────────
@@ -1050,8 +1086,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     }
   }
 
-  // Tonitos de presencia en canales de voz (sintetizados, sin archivos).
-  function playTone(kind: "join" | "leave", force = false) {
+  // Tonitos sintetizados (sin archivos): presencia en voz y confirmación al
+  // alternar silencios. Silenciar baja el tono; reactivar lo sube.
+  function playTone(kind: "join" | "leave" | "mute" | "unmute" | "deafen" | "undeafen", force = false) {
     if (!force) {
       if (kind === "join" && !audioSettings.voiceJoinSound) return;
       if (kind === "leave" && !audioSettings.voiceLeaveSound) return;
@@ -1059,9 +1096,17 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     try {
       const ctx = new AudioContext();
       if (ctx.state === "suspended") void ctx.resume().catch(() => undefined);
-      const notes = kind === "join" ? [659.25, 880] : [880, 659.25];
+      const notes: Record<typeof kind, number[]> = {
+        join: [659.25, 880],
+        leave: [880, 659.25],
+        mute: [587.33, 440],
+        unmute: [440, 587.33],
+        deafen: [392, 261.63],
+        undeafen: [261.63, 392],
+      };
+      const seq = notes[kind];
       const t0 = ctx.currentTime;
-      notes.forEach((freq, i) => {
+      seq.forEach((freq, i) => {
         const osc = ctx.createOscillator();
         osc.type = "sine";
         osc.frequency.value = freq;
@@ -1074,7 +1119,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
         g.connect(ctx.destination);
         osc.start(start);
         osc.stop(start + 0.2);
-        if (i === notes.length - 1) osc.onended = () => { void ctx.close().catch(() => undefined); };
+        if (i === seq.length - 1) osc.onended = () => { void ctx.close().catch(() => undefined); };
       });
     } catch {
       // Sin WebAudio disponible: silencio.
@@ -1083,11 +1128,15 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
 
   function toggleDmMute() {
     if (dmDeafened) return;
-    setDmMuted((v) => !v);
+    const next = !dmMuted;
+    setDmMuted(next);
+    playTone(next ? "mute" : "unmute");
   }
 
   function toggleDmDeafen() {
-    setDmDeafened((v) => !v);
+    const next = !dmDeafened;
+    setDmDeafened(next);
+    playTone(next ? "deafen" : "undeafen");
   }
 
   // ── Yell: que te escuchen en TODOS los canales de voz del servidor ──────────
@@ -1285,9 +1334,29 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [capturingKey, audioSettings.muteKey, audioSettings.pttKey, audioSettings.pttEnabled, audioSettings.yellToggleKey, audioSettings.yellPttKey, muted, deafened, forcedMute, dmMuted, dmDeafened]);
 
+  // Acción del atajo global, siempre con el estado del último render: el
+  // listener no necesita re-registrarse cuando cambia el muteo.
+  hotkeyActionRef.current = (id, state) => {
+    if (id === "mute" && state === "pressed") {
+      if (dmCallRef.current) toggleDmMute();
+      else if (joinedVoiceRef.current) toggleMute();
+    } else if (id === "ptt") {
+      setPttHeld(state === "pressed");
+    } else if (id === "yell-toggle" && state === "pressed" && joinedVoiceRef.current) {
+      setYellToggleOn((v) => !v);
+    } else if (id === "yell-ptt") {
+      setYellHeld(state === "pressed");
+    }
+  };
+
   // Atajos globales del sistema (solo app de escritorio): funcionan con la
-  // ventana oculta en la bandeja o minimizada. Al grabar una tecla nueva se
-  // desregistra temporalmente ese slot para capturarla en el front.
+  // ventana oculta en la bandeja o minimizada. Se (re)registran SOLO cuando
+  // cambian las teclas configuradas (o al grabar una nueva): antes este
+  // efecto dependía del estado de muteo y cada toggle desregistraba y
+  // re-registraba todo, con carreras que dejaban los atajos muertos en
+  // segundo plano. Al grabar una tecla nueva se desregistra temporalmente
+  // ese slot para capturarla en el front. La tecla de PTT solo se registra
+  // si el push-to-talk está activado.
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
     let unlisten: (() => void) | undefined;
@@ -1296,38 +1365,51 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       try {
         const { invoke } = await import("@tauri-apps/api/core");
         const { listen } = await import("@tauri-apps/api/event");
-        await invoke("set_hotkeys", {
+        const errors = await invoke<string[]>("set_hotkeys", {
           muteKey: capturingKey === "mute" ? null : toAccelerator(audioSettings.muteKey),
-          pttKey: capturingKey === "ptt" ? null : toAccelerator(audioSettings.pttKey),
+          pttKey: !audioSettings.pttEnabled || capturingKey === "ptt" ? null : toAccelerator(audioSettings.pttKey),
           yellToggleKey: capturingKey === "yell-toggle" ? null : toAccelerator(audioSettings.yellToggleKey),
           yellPttKey: capturingKey === "yell-ptt" ? null : toAccelerator(audioSettings.yellPttKey),
         });
         if (cancelled) return;
-        inTauriGlobalRef.current = true;
+        if (errors && errors.length > 0) {
+          console.warn("[hotkeys] atajos que no se pudieron registrar:", errors);
+          pushToast({
+            title: "Atajo de teclado",
+            text: `No se pudo registrar globalmente: ${errors.join(" · ")}. Revisá que otra app no esté usando esa combinación.`,
+            durationMs: 12000,
+          });
+        }
         unlisten = await listen<{ id: string; state: string }>("hotkey", (e) => {
-          const { id, state } = e.payload;
-          if (id === "mute" && state === "pressed") {
-            if (dmCallRef.current) toggleDmMute();
-            else if (joinedVoiceRef.current) toggleMute();
-          } else if (id === "ptt") {
-            setPttHeld(state === "pressed");
-          } else if (id === "yell-toggle" && state === "pressed" && joinedVoiceRef.current) {
-            setYellToggleOn((v) => !v);
-          } else if (id === "yell-ptt") {
-            setYellHeld(state === "pressed");
-          }
+          hotkeyActionRef.current(e.payload.id, e.payload.state);
         });
+        if (cancelled) {
+          unlisten?.();
+          return;
+        }
+        inTauriGlobalRef.current = true;
       } catch (err) {
+        // Sin registro global: queda el handler local (solo con la app en primer plano).
+        inTauriGlobalRef.current = false;
         console.warn("[hotkeys] no se pudieron registrar los atajos globales", err);
       }
     })();
     return () => {
       cancelled = true;
       unlisten?.();
+      inTauriGlobalRef.current = false;
     };
-    // toggleMute/toggleDmMute leen estado del render actual (incluidos en deps).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [audioSettings.muteKey, audioSettings.pttKey, audioSettings.yellToggleKey, audioSettings.yellPttKey, capturingKey, muted, deafened, forcedMute, dmMuted, dmDeafened]);
+  }, [audioSettings.muteKey, audioSettings.pttKey, audioSettings.pttEnabled, audioSettings.yellToggleKey, audioSettings.yellPttKey, capturingKey]);
+
+  // Icono de la bandeja segun el estado del microfono (solo escritorio):
+  // normal / muteado (microfono con barra roja) / ensordecido (bocina con barra).
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    const trayState = deafened || dmDeafened ? "deafened" : muted || dmMuted || forcedMute ? "muted" : "normal";
+    import("@tauri-apps/api/core")
+      .then(({ invoke }) => invoke("set_tray_state", { state: trayState }))
+      .catch(() => undefined);
+  }, [muted, deafened, forcedMute, dmMuted, dmDeafened]);
 
   // Nivel de audio en vivo: marca quién está hablando (propio y remotos).
   useEffect(() => {
@@ -2478,7 +2560,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                           )}
                           <span className="voice-users__name" style={member?.name_color ? { color: member.name_color } : undefined}>
                             {member?.display_name ?? member?.username ?? `Usuario ${v.user_id}`}
-                            {(isMe ? (muted || deafened || forcedMute) : !!mutedPeers[peerKey(v.user_id, v.client_id)]) && <span aria-label="Silenciado"> 🔇</span>}
+                            {(isMe ? (muted || deafened || forcedMute) : !!mutedPeers[peerKey(v.user_id, v.client_id)]) && <MicIcon off />}
                           </span>
                           {(isMe ? yellActive : !!yellUsers[peerKey(v.user_id, v.client_id)]) && (
                             <span className="voice-users__yell" aria-label="Gritando (yell) a todo el servidor">🗣️</span>
@@ -2634,7 +2716,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                             aria-label={peerMuted ? `Reactivar el micrófono a ${member.display_name}` : `Silenciar a ${member.display_name}`}
                             onClick={() => { void toggleUserMute(v.user_id, !peerMuted); }}
                           >
-                            {peerMuted ? "🔇" : "🎙️"}
+                            <MicIcon off={peerMuted} />
                           </button>
                         )}
                         <button
@@ -2652,13 +2734,13 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                       <span className="voice-lobby__user-actions">
                         <button
                           type="button"
-                          className={`icon-btn${muted ? " icon-btn--danger" : ""}`}
+                          className={`icon-btn${muted || deafened || forcedMute ? " icon-btn--danger" : ""}`}
                           disabled={deafened || forcedMute}
                           title={muted ? "Activar micrófono" : "Silenciar micrófono"}
                           aria-label={muted ? "Activar micrófono" : "Silenciar micrófono"}
                           onClick={toggleMute}
                         >
-                          {muted ? "🔇" : "🎙️"}
+                          <MicIcon off={muted || deafened || forcedMute} />
                         </button>
                         <button
                           type="button"
@@ -2667,7 +2749,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                           aria-label={deafened ? "Volver a escuchar" : "Ensordecer (sin audio)"}
                           onClick={toggleDeafen}
                         >
-                          {deafened ? "🔇" : "🎧"}
+                          <SpeakerIcon off={deafened} />
                         </button>
                       </span>
                     )}
@@ -2791,10 +2873,10 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
               {joinedVoiceId === currentChannel.id ? (
                 <>
                   <Button type="button" variant={muted ? "danger" : "secondary"} disabled={deafened || forcedMute} onClick={toggleMute}>
-                    {muted ? "🔇 Activar micrófono" : "🎙️ Silenciar"}
+                    <MicIcon off={muted} /> {muted ? "Activar micrófono" : "Silenciar"}
                   </Button>
                   <Button type="button" variant={deafened ? "danger" : "secondary"} onClick={toggleDeafen}>
-                    {deafened ? "🔊 Dejar de ensordecer" : "🔇 Ensordecer"}
+                    <SpeakerIcon off={deafened} /> {deafened ? "Dejar de ensordecer" : "Ensordecer"}
                   </Button>
                   <Button
                     type="button" variant={screenStream ? "danger" : "secondary"}
@@ -3177,10 +3259,10 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
               {dmCall.phase === "connected" && (
                 <>
                   <Button type="button" variant={dmMuted ? "danger" : "secondary"} disabled={dmDeafened} onClick={toggleDmMute}>
-                    {dmMuted ? "🔇" : "🎙️"}
+                    <MicIcon off={dmMuted || dmDeafened} />
                   </Button>
                   <Button type="button" variant={dmDeafened ? "danger" : "secondary"} onClick={toggleDmDeafen}>
-                    {dmDeafened ? "🔊" : "🔇"}
+                    <SpeakerIcon off={dmDeafened} />
                   </Button>
                 </>
               )}

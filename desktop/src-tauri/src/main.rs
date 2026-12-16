@@ -5,6 +5,8 @@
 // Los atajos de teclado (mute / push-to-talk / yell) se registran a nivel
 // sistema operativo (global-shortcut), así que funcionan con la ventana
 // oculta o minimizada; el front los configura con `set_hotkeys`.
+// El icono de la bandeja cambia con el estado del micrófono (`set_tray_state`):
+// normal, muteado (micrófono con barra roja) o ensordecido (bocina con barra).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::{
@@ -16,7 +18,7 @@ use std::{
 use tauri::{
     image::Image,
     menu::{Menu, MenuItem},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
     Emitter, Manager, State, WindowEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
@@ -25,6 +27,13 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 /// registrado desde el front segun la configuracion del usuario.
 struct HotkeyMap(Mutex<HashMap<Shortcut, String>>);
 
+/// Handle del icono de la bandeja, para cambiar su imagen segun el estado
+/// del microfono (normal / muteado / ensordecido).
+struct TrayState(Mutex<Option<TrayIcon>>);
+
+/// Registra los atajos globales. Devuelve la lista de errores por atajo
+/// (vacia si todo registro bien): un atajo invalido o ocupado por otra app
+/// ya no aborta el registro de los demas.
 #[tauri::command]
 fn set_hotkeys(
     app: tauri::AppHandle,
@@ -33,8 +42,9 @@ fn set_hotkeys(
     ptt_key: Option<String>,
     yell_toggle_key: Option<String>,
     yell_ptt_key: Option<String>,
-) -> Result<(), String> {
-    let mut map: HashMap<Shortcut, String> = HashMap::new();
+) -> Result<Vec<String>, String> {
+    let mut errors: Vec<String> = Vec::new();
+    let mut wanted: HashMap<Shortcut, String> = HashMap::new();
     let pairs = [
         ("mute", mute_key),
         ("ptt", ptt_key),
@@ -44,17 +54,55 @@ fn set_hotkeys(
     for (id, combo) in pairs {
         if let Some(c) = combo {
             if !c.is_empty() {
-                let shortcut = Shortcut::from_str(&c).map_err(|e| e.to_string())?;
-                map.insert(shortcut, id.to_string());
+                match Shortcut::from_str(&c) {
+                    Ok(shortcut) => {
+                        wanted.insert(shortcut, id.to_string());
+                    }
+                    Err(e) => errors.push(format!("{id} ({c}): {e}")),
+                }
             }
         }
     }
     let global = app.global_shortcut();
-    global.unregister_all().map_err(|e| e.to_string())?;
-    for shortcut in map.keys() {
-        global.register(*shortcut).map_err(|e| e.to_string())?;
+    if let Err(e) = global.unregister_all() {
+        errors.push(format!("al desregistrar: {e}"));
     }
-    *state.0.lock().unwrap() = map;
+    let mut registered: HashMap<Shortcut, String> = HashMap::new();
+    for (shortcut, id) in &wanted {
+        match global.register(*shortcut) {
+            Ok(()) => {
+                registered.insert(*shortcut, id.clone());
+            }
+            Err(e) => errors.push(format!("{id}: {e}")),
+        }
+    }
+    *state.0.lock().unwrap() = registered;
+    Ok(errors)
+}
+
+/// Cambia el icono (y el tooltip) de la bandeja segun el estado:
+/// "normal" | "muted" (microfono con barra roja) | "deafened" (bocina con barra roja).
+#[tauri::command]
+fn set_tray_state(
+    tray_state: State<'_, TrayState>,
+    state: String,
+) -> Result<(), String> {
+    let (bytes, tooltip): (&[u8], &str) = match state.as_str() {
+        "muted" => (
+            include_bytes!("../icons/tray-muted.png"),
+            "DSlite — Micrófono muteado",
+        ),
+        "deafened" => (
+            include_bytes!("../icons/tray-deafened.png"),
+            "DSlite — Ensordecido (sin audio)",
+        ),
+        _ => (include_bytes!("../icons/icon.png"), "DSlite"),
+    };
+    let icon = Image::from_bytes(bytes).map_err(|e| e.to_string())?;
+    if let Some(tray) = tray_state.0.lock().unwrap().as_ref() {
+        tray.set_icon(Some(icon)).map_err(|e| e.to_string())?;
+        let _ = tray.set_tooltip(Some(tooltip));
+    }
     Ok(())
 }
 
@@ -89,7 +137,8 @@ fn main() {
                 .build(),
         )
         .manage(HotkeyMap(Mutex::new(HashMap::new())))
-        .invoke_handler(tauri::generate_handler![set_hotkeys])
+        .manage(TrayState(Mutex::new(None)))
+        .invoke_handler(tauri::generate_handler![set_hotkeys, set_tray_state])
         .setup(|app| {
             // Al cerrar con la X: ocultar en la bandeja en vez de salir.
             let window = app
@@ -108,7 +157,7 @@ fn main() {
             let quit_item = MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open_item, &quit_item])?;
             let icon = Image::from_bytes(include_bytes!("../icons/icon.png"))?;
-            TrayIconBuilder::with_id("main-tray")
+            let tray = TrayIconBuilder::with_id("main-tray")
                 .icon(icon)
                 .tooltip("DSlite")
                 .menu(&menu)
@@ -129,6 +178,8 @@ fn main() {
                     }
                 })
                 .build(app)?;
+            // Guardar el handle para poder cambiar el icono segun mute/ensordecido.
+            *app.state::<TrayState>().0.lock().unwrap() = Some(tray);
             Ok(())
         })
         .run(tauri::generate_context!())
