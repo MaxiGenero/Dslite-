@@ -128,6 +128,18 @@ function toAccelerator(combo: string): string | null {
   }).join("+");
 }
 
+// ¿El combo puede registrarse como atajo GLOBAL del sistema? Solo si lleva
+// Ctrl, Alt o Meta (Win), o es una tecla de función (F1-F12). Una tecla
+// suelta (una letra, Shift+X, la Ñ...) registrada globalmente se traga esa
+// tecla en TODAS las apps y deja de poder escribirse: esas quedan solo
+// locales (funcionan con DSlite en primer plano; en el resto, escriben).
+function isGlobalCombo(combo: string): boolean {
+  if (!combo) return false;
+  const parts = combo.split("+");
+  if (parts.some((p) => p === "Control" || p === "Alt" || p === "Meta")) return true;
+  return /^F\d{1,2}$/.test(parts[parts.length - 1]);
+}
+
 function isEditableTarget(e: globalThis.KeyboardEvent): boolean {
   const t = e.target as HTMLElement | null;
   return !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
@@ -376,6 +388,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const voiceUsersRef = useRef<VoiceUser[]>([]);
   const yellActiveRef = useRef(false);
   const inTauriGlobalRef = useRef(false);
+  // Combos efectivamente registrados a nivel sistema: el handler local los
+  // saltea para no duplicar; el resto (teclas sueltas) se atiende localmente.
+  const globalCombosRef = useRef<Set<string>>(new Set());
   // Acción a ejecutar ante un atajo global: se actualiza en cada render para
   // que el listener (registrado una sola vez por cambio de teclas) siempre
   // llame a los toggles con el estado actual, sin re-registrar todo.
@@ -1379,16 +1394,26 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             const field = capturingKey === "mute" ? "muteKey" : capturingKey === "ptt" ? "pttKey" : capturingKey === "yell-toggle" ? "yellToggleKey" : "yellPttKey";
             setAudioSettings((s) => ({ ...s, [field]: combo }));
             setCapturingKey(null);
+            if ("__TAURI_INTERNALS__" in window && !isGlobalCombo(combo)) {
+              pushToast({
+                title: "Atajo solo local",
+                text: `«${combo}» no lleva Ctrl/Alt/Win: funciona con DSlite en primer plano, pero en otras apps la tecla escribe normal (no queda bloqueada). Para segundo plano grabá una combinación con Ctrl o Alt, p. ej. Ctrl+M.`,
+                durationMs: 12000,
+              });
+            }
           }
         }
         return;
       }
       if (e.repeat || isEditableTarget(e)) return;
-      // En la app de escritorio los atajos los maneja el registro global del
-      // sistema (funciona con la ventana en bandeja); no duplicar acá.
-      if (inTauriGlobalRef.current) return;
       const combo = comboFromEvent(e);
       if (!combo) return;
+      // En escritorio, los combos registrados globalmente (Ctrl/Alt/Win o
+      // F-key, solo durante una llamada) los atiende el registro del
+      // sistema —funciona en bandeja—: no duplicar acá. Las teclas sueltas
+      // no se registran a propósito (bloquearían la escritura en otras
+      // apps), así que esas se atienden acá, solo con DSlite en primer plano.
+      if (inTauriGlobalRef.current && globalCombosRef.current.has(combo)) return;
       if (audioSettings.yellToggleKey && combo === audioSettings.yellToggleKey) {
         e.preventDefault();
         if (joinedVoiceRef.current) setYellToggleOn((v) => !v);
@@ -1447,6 +1472,10 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   // totalmente libres en las demás apps (un registro global se las traga
   // aunque la app esté en la bandeja). Todas las acciones ya exigían estar
   // en llamada, así que no se pierde nada.
+  // Además, a nivel sistema solo van combos con Ctrl/Alt/Win o F-keys
+  // (isGlobalCombo): una tecla suelta registrada globalmente deja de poder
+  // escribirse en cualquier otra aplicación, incluso durante la llamada.
+  // Las sueltas quedan locales (primer plano) vía el handler de teclado.
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
     let unlisten: (() => void) | undefined;
@@ -1456,13 +1485,20 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
         const { invoke } = await import("@tauri-apps/api/core");
         const { listen } = await import("@tauri-apps/api/event");
         const inCall = joinedVoiceId !== null || dmCall !== null;
+        const sentCombos: string[] = [];
+        const regCombo = (combo: string, enabled = true): string | null => {
+          if (!inCall || !enabled || !combo || !isGlobalCombo(combo)) return null;
+          sentCombos.push(combo);
+          return toAccelerator(combo);
+        };
         const errors = await invoke<string[]>("set_hotkeys", {
-          muteKey: !inCall || capturingKey === "mute" ? null : toAccelerator(audioSettings.muteKey),
-          pttKey: !inCall || !audioSettings.pttEnabled || capturingKey === "ptt" ? null : toAccelerator(audioSettings.pttKey),
-          yellToggleKey: !inCall || capturingKey === "yell-toggle" ? null : toAccelerator(audioSettings.yellToggleKey),
-          yellPttKey: !inCall || capturingKey === "yell-ptt" ? null : toAccelerator(audioSettings.yellPttKey),
+          muteKey: capturingKey === "mute" ? null : regCombo(audioSettings.muteKey),
+          pttKey: capturingKey === "ptt" ? null : regCombo(audioSettings.pttKey, audioSettings.pttEnabled),
+          yellToggleKey: capturingKey === "yell-toggle" ? null : regCombo(audioSettings.yellToggleKey),
+          yellPttKey: capturingKey === "yell-ptt" ? null : regCombo(audioSettings.yellPttKey),
         });
         if (cancelled) return;
+        globalCombosRef.current = new Set(sentCombos);
         if (errors && errors.length > 0) {
           console.warn("[hotkeys] atajos que no se pudieron registrar:", errors);
           pushToast({
@@ -1482,6 +1518,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       } catch (err) {
         // Sin registro global: queda el handler local (solo con la app en primer plano).
         inTauriGlobalRef.current = false;
+        globalCombosRef.current = new Set();
         console.warn("[hotkeys] no se pudieron registrar los atajos globales", err);
       }
     })();
@@ -1489,6 +1526,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       cancelled = true;
       unlisten?.();
       inTauriGlobalRef.current = false;
+      globalCombosRef.current = new Set();
     };
   }, [audioSettings.muteKey, audioSettings.pttKey, audioSettings.pttEnabled, audioSettings.yellToggleKey, audioSettings.yellPttKey, capturingKey, joinedVoiceId, dmCall?.callId]);
 
@@ -3822,6 +3860,10 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
               Pulsar para hablar (push-to-talk)
             </label>
           </div>
+
+          <p className="modal-hint">
+            Para que un atajo funcione con DSlite en segundo plano (bandeja), combinálo con Ctrl o Alt (p. ej. Ctrl+M) o usá una tecla F. Las teclas sueltas no se bloquean en otras apps: funcionan solo con DSlite en primer plano.
+          </p>
 
           <div className="audio-settings__row">
             <span>Atajo de silencio</span>
