@@ -431,10 +431,11 @@ mod keyboard_hook {
                             let mut st = state().lock().unwrap();
                             if is_down {
                                 // Repetido automático: ya está activa, no repetir.
-                                match st.bindings.get(&(vk, current_mods())) {
+                                let found = st.bindings.get(&(vk, current_mods())).cloned();
+                                match found {
                                     Some(id) if !st.active.contains_key(&vk) => {
                                         st.active.insert(vk, id.clone());
-                                        Some(id.clone())
+                                        Some(id)
                                     }
                                     _ => None,
                                 }
