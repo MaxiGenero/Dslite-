@@ -1411,10 +1411,12 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   // Acción del atajo global, siempre con el estado del último render: el
   // listener no necesita re-registrarse cuando cambia el muteo.
   hotkeyActionRef.current = (id, state) => {
-    // Escribiendo en un campo de la propia app, la tecla es para el texto:
-    // no disparar la acción (el hook la deja pasar igual al campo). Con la
-    // ventana oculta/en bandeja esto no aplica.
-    if (state === "pressed" && document.visibilityState === "visible") {
+    // Escribiendo en un campo de la propia app CON FOCO, la tecla es para
+    // el texto: no disparar la acción (el hook la deja pasar igual al
+    // campo). En un juego u otra app al frente —aunque DSlite quede visible
+    // detrás con el campo retenido— el foco lo tiene la otra app y la
+    // acción sí se dispara, igual que en Discord.
+    if (state === "pressed" && document.visibilityState === "visible" && document.hasFocus()) {
       const ae = document.activeElement as HTMLElement | null;
       if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable)) return;
     }
