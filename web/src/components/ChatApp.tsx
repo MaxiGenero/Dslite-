@@ -289,6 +289,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const [inviteTargetId, setInviteTargetId] = useState<number | null>(null);
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(loadAudioSettings);
   const [audioSettingsOpen, setAudioSettingsOpen] = useState(false);
+  const [hookStatus, setHookStatus] = useState("");
   const [audioDevices, setAudioDevices] = useState<{ mics: MediaDeviceInfo[]; outputs: MediaDeviceInfo[] }>({ mics: [], outputs: [] });
   const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
   const [remoteVideos, setRemoteVideos] = useState<Record<string, MediaStream>>({});
@@ -1498,6 +1499,37 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       globalCombosRef.current = new Set();
     };
   }, [audioSettings.muteKey, audioSettings.pttKey, audioSettings.pttEnabled, audioSettings.yellToggleKey, audioSettings.yellPttKey, capturingKey, joinedVoiceId, dmCall?.callId]);
+
+  // Estado del hook de teclado (diagnóstico visible en Sonido): lectura
+  // inicial del último estado + eventos en vivo desde Rust.
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    (async () => {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const { listen } = await import("@tauri-apps/api/event");
+        const initial = await invoke<string>("get_hook_status");
+        if (!cancelled && initial) {
+          setHookStatus(initial);
+          if (initial.startsWith("FALLÓ")) {
+            pushToast({ title: "Teclado global", text: initial, durationMs: 15000 });
+          }
+        }
+        unlisten = await listen<{ status: string }>("hook_status", (e) => {
+          setHookStatus(e.payload.status);
+        });
+        if (cancelled) unlisten?.();
+      } catch {
+        // Sin Tauri o sin el comando: el texto queda vacío y no se muestra.
+      }
+    })();
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
 
   // Icono de la bandeja segun el estado del microfono (solo escritorio):
   // normal / muteado (microfono con barra roja) / ensordecido (bocina con barra).
@@ -3833,6 +3865,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           <p className="modal-hint">
             Las teclas asignadas funcionan en DSlite y en otras aplicaciones mientras dure la llamada: la tecla llega a la app que estás usando (escribe/actúa normal) y además dispara la acción en DSlite, como en Discord. Fuera de una llamada ninguna tecla queda interceptada.
           </p>
+          {hookStatus && <p className="modal-hint">Teclado global (hook): {hookStatus}</p>}
 
           <div className="audio-settings__row">
             <span>Atajo de silencio</span>

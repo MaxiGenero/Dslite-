@@ -260,6 +260,7 @@ fn start_mixer_naming_thread() {}
 #[cfg(target_os = "windows")]
 mod keyboard_hook {
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, OnceLock};
 
     use tauri::Emitter;
@@ -268,9 +269,9 @@ mod keyboard_hook {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage,
-        UnhookWindowsHookEx, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, WH_KEYBOARD_LL,
-        WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+        CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, SetWindowsHookExW,
+        TranslateMessage, UnhookWindowsHookEx, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG,
+        PM_NOREMOVE, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
     };
 
     const MOD_CTRL: u8 = 1;
@@ -288,9 +289,50 @@ mod keyboard_hook {
 
     static STATE: OnceLock<Mutex<State>> = OnceLock::new();
     static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
+    static STATUS: OnceLock<Mutex<String>> = OnceLock::new();
+    static FIRST_CALLBACK: AtomicBool = AtomicBool::new(false);
 
     fn state() -> &'static Mutex<State> {
         STATE.get_or_init(|| Mutex::new(State::default()))
+    }
+
+    fn status_text() -> &'static Mutex<String> {
+        STATUS.get_or_init(|| Mutex::new("sin datos todavía".to_string()))
+    }
+
+    pub fn status() -> String {
+        status_text().lock().unwrap().clone()
+    }
+
+    /// Estado visible para el front (evento hook_status + comando de lectura).
+    fn set_status(text: String) {
+        *status_text().lock().unwrap() = text.clone();
+        if let Some(app) = APP.get() {
+            let _ = app.emit("hook_status", serde_json::json!({ "status": text }));
+        }
+    }
+
+    /// Log en %LOCALAPPDATA%\DSlite\hook.log para diagnosticar en la PC real.
+    fn log_line(msg: &str) {
+        use std::io::Write;
+        let base = std::env::var("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::env::temp_dir());
+        let dir = base.join("DSlite");
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("hook.log"))
+        {
+            let _ = writeln!(f, "[{ts}] {msg}");
+        }
     }
 
     /// Traduce el nombre lógico de la tecla (como lo guarda el front:
@@ -380,9 +422,14 @@ mod keyboard_hook {
                 }
             }
         }
-        let mut st = state().lock().unwrap();
-        st.bindings = bindings;
-        st.active.clear();
+        let count = bindings.len();
+        {
+            let mut st = state().lock().unwrap();
+            st.bindings = bindings;
+            st.active.clear();
+        }
+        log_line(&format!("set_hook_keys: {count} binding(s), errores: {errors:?}"));
+        set_status(format!("Hook activo · {count} tecla(s) observadas durante la llamada"));
         errors
     }
 
@@ -427,11 +474,12 @@ mod keyboard_hook {
                     let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
                     let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
                     if is_down || is_up {
+                        let mods = if is_down { current_mods() } else { 0 };
                         let action = {
                             let mut st = state().lock().unwrap();
                             if is_down {
                                 // Repetido automático: ya está activa, no repetir.
-                                let found = st.bindings.get(&(vk, current_mods())).cloned();
+                                let found = st.bindings.get(&(vk, mods)).cloned();
                                 match found {
                                     Some(id) if !st.active.contains_key(&vk) => {
                                         st.active.insert(vk, id.clone());
@@ -444,6 +492,12 @@ mod keyboard_hook {
                             }
                         };
                         if let Some(id) = action {
+                            if is_down && !FIRST_CALLBACK.swap(true, Ordering::SeqCst) {
+                                log_line(&format!("hook callback OK (vk={vk:x}, accion={id})"));
+                                set_status(format!(
+                                    "Hook activo · última tecla recibida: {id}"
+                                ));
+                            }
                             emit(&id, is_down);
                         }
                         // La tecla SIGUE su curso a la app enfocada: nunca se suprime.
@@ -458,19 +512,46 @@ mod keyboard_hook {
         let _ = APP.set(app);
         std::thread::spawn(move || unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let Ok(module) = GetModuleHandleW(windows::core::PCWSTR::null()) else {
-                return;
-            };
-            let Ok(hook) =
-                SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), Some(module.into()), 0)
-            else {
-                return;
-            };
             let mut msg: MSG = std::mem::zeroed();
+            // Crear la cola de mensajes ANTES de instalar el hook: sin cola,
+            // el sistema no entrega los callbacks a este hilo.
+            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+
+            // hMod=NULL primero (el proc vive en este exe); si Windows lo
+            // rechaza, reintentar con el handle del módulo del proceso.
+            let hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), None, 0) {
+                Ok(h) => Ok(h),
+                Err(e1) => {
+                    log_line(&format!("SetWindowsHookExW (hMod=NULL) falló: {e1:?}"));
+                    match GetModuleHandleW(windows::core::PCWSTR::null()) {
+                        Ok(module) => {
+                            SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), Some(module.into()), 0)
+                        }
+                        Err(e2) => Err(e2),
+                    }
+                }
+            };
+            let hook = match hook {
+                Ok(h) => h,
+                Err(e) => {
+                    log_line(&format!("FALLO al instalar el hook: {e:?}"));
+                    set_status(format!("FALLÓ al instalar el hook de teclado: {e}"));
+                    return;
+                }
+            };
+            log_line("hook instalado OK");
+            set_status("Hook de teclado instalado ✓".to_string());
+
             loop {
                 let r = GetMessageW(&mut msg, None, 0, 0);
-                if r.0 <= 0 {
-                    break;
+                if r.0 == 0 {
+                    break; // WM_QUIT
+                }
+                if r.0 < 0 {
+                    // Error transitorio: no matar el hilo (y por ende el hook).
+                    log_line("GetMessageW devolvió error; se sigue bombeando");
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    continue;
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -510,6 +591,20 @@ fn set_hook_keys(
     Ok(Vec::new())
 }
 
+/// Último estado del hook (instalación, bindings, primera pulsación),
+/// para mostrarlo en Configuración → Sonido al diagnosticar.
+#[cfg(target_os = "windows")]
+#[tauri::command]
+fn get_hook_status() -> String {
+    keyboard_hook::status()
+}
+
+#[cfg(not(target_os = "windows"))]
+#[tauri::command]
+fn get_hook_status() -> String {
+    "no disponible en esta plataforma".to_string()
+}
+
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
@@ -545,7 +640,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             set_hotkeys,
             set_tray_state,
-            set_hook_keys
+            set_hook_keys,
+            get_hook_status
         ])
         .setup(|app| {
             // Que el mezclador de volumen nos nombre "DSlite" (no WebView2).
