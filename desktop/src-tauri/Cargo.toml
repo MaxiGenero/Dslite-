@@ -1,6 +1,6 @@
 [package]
 name = "dslite-desktop"
-version = "0.8.5"
+version = "0.8.6"
 description = "DSlite — app de escritorio (cliente del servidor)"
 edition = "2021"
 
@@ -25,4 +25,7 @@ windows = { version = "0.101", features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
 ] }

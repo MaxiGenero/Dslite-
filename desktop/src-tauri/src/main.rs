@@ -252,6 +252,263 @@ fn start_mixer_naming_thread() {
 #[cfg(not(target_os = "windows"))]
 fn start_mixer_naming_thread() {}
 
+/// Hook de teclado de bajo nivel (WH_KEYBOARD_LL): OBSERVA las teclas sin
+/// bloquearlas jamás. La tecla sigue llegando a la app enfocada (escribe,
+/// actúa) y además dispara la acción en DSlite, igual que el push-to-talk
+/// de Discord. RegisterHotKey, en cambio, se traga la tecla en todo el
+/// sistema (por eso las teclas asignadas "no se podían usar" en otras apps).
+#[cfg(target_os = "windows")]
+mod keyboard_hook {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    use tauri::Emitter;
+    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage,
+        UnhookWindowsHookEx, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, WH_KEYBOARD_LL,
+        WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    };
+
+    const MOD_CTRL: u8 = 1;
+    const MOD_ALT: u8 = 2;
+    const MOD_SHIFT: u8 = 4;
+    const MOD_WIN: u8 = 8;
+
+    #[derive(Default)]
+    struct State {
+        // (vk, modificadores) -> acción
+        bindings: HashMap<(u16, u8), String>,
+        // vk -> acción en curso (para soltar bien aunque cambien los bindings)
+        active: HashMap<u16, String>,
+    }
+
+    static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+    static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
+
+    fn state() -> &'static Mutex<State> {
+        STATE.get_or_init(|| Mutex::new(State::default()))
+    }
+
+    /// Traduce el nombre lógico de la tecla (como lo guarda el front:
+    /// "M", "Ñ", "|", "F9", "ArrowLeft"...) a su código virtual de Windows.
+    fn vk_for_key(name: &str) -> Option<u16> {
+        match name {
+            "Space" => Some(0x20),
+            "Escape" => Some(0x1B),
+            "Tab" => Some(0x09),
+            "Backspace" => Some(0x08),
+            "Enter" | "Return" => Some(0x0D),
+            "Delete" => Some(0x2E),
+            "ArrowLeft" => Some(0x25),
+            "ArrowUp" => Some(0x26),
+            "ArrowRight" => Some(0x27),
+            "ArrowDown" => Some(0x28),
+            "Ñ" | "ñ" => Some(0xBA), // VK_OEM_1: en layout español es la Ñ
+            "|" => Some(0xDC),       // VK_OEM_5: en layout español es la |
+            "," => Some(0xBC),
+            "." => Some(0xBE),
+            "-" => Some(0xBD),
+            "=" => Some(0xBB),
+            ";" => Some(0xBA),
+            "'" => Some(0xDE),
+            "/" => Some(0xBF),
+            "\\" => Some(0xDC),
+            "[" => Some(0xDB),
+            "]" => Some(0xDD),
+            "`" => Some(0xC0),
+            _ => {
+                let mut chars = name.chars();
+                let c = chars.next()?;
+                if chars.next().is_some() {
+                    // F1..F12
+                    if let Some(n) =
+                        name.strip_prefix('F').and_then(|s| s.parse::<u16>().ok())
+                    {
+                        if (1..=12).contains(&n) {
+                            return Some(0x70 + n - 1);
+                        }
+                    }
+                    return None;
+                }
+                match c {
+                    'a'..='z' => Some(c.to_ascii_uppercase() as u16),
+                    'A'..='Z' => Some(c as u16),
+                    '0'..='9' => Some(c as u16),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    fn parse_combo(combo: &str) -> Option<(u16, u8)> {
+        let parts: Vec<&str> = combo.split('+').collect();
+        if parts.is_empty() || parts.iter().any(|p| p.is_empty()) {
+            return None;
+        }
+        let (mod_parts, key_parts) = parts.split_at(parts.len() - 1);
+        let mut mods = 0u8;
+        for p in mod_parts {
+            match *p {
+                "Control" => mods |= MOD_CTRL,
+                "Alt" => mods |= MOD_ALT,
+                "Shift" => mods |= MOD_SHIFT,
+                "Meta" => mods |= MOD_WIN,
+                _ => return None,
+            }
+        }
+        Some((vk_for_key(key_parts[0])?, mods))
+    }
+
+    /// Reemplaza todos los bindings. Devuelve errores por acción.
+    pub fn set_keys(pairs: [(&str, Option<String>); 4]) -> Vec<String> {
+        let mut errors = Vec::new();
+        let mut bindings: HashMap<(u16, u8), String> = HashMap::new();
+        for (id, combo) in pairs {
+            if let Some(c) = combo {
+                if c.is_empty() {
+                    continue;
+                }
+                match parse_combo(&c) {
+                    Some(key) => {
+                        bindings.insert(key, id.to_string());
+                    }
+                    None => errors.push(format!("{id} ({c}): tecla no reconocida")),
+                }
+            }
+        }
+        let mut st = state().lock().unwrap();
+        st.bindings = bindings;
+        st.active.clear();
+        errors
+    }
+
+    fn current_mods() -> u8 {
+        let mut m = 0u8;
+        unsafe {
+            if GetAsyncKeyState(0x11) < 0 {
+                m |= MOD_CTRL;
+            }
+            if GetAsyncKeyState(0x12) < 0 {
+                m |= MOD_ALT;
+            }
+            if GetAsyncKeyState(0x10) < 0 {
+                m |= MOD_SHIFT;
+            }
+            if GetAsyncKeyState(0x5B) < 0 || GetAsyncKeyState(0x5C) < 0 {
+                m |= MOD_WIN;
+            }
+        }
+        m
+    }
+
+    fn emit(id: &str, pressed: bool) {
+        if let Some(app) = APP.get() {
+            let _ = app.emit(
+                "hotkey",
+                serde_json::json!({
+                    "id": id,
+                    "state": if pressed { "pressed" } else { "released" }
+                }),
+            );
+        }
+    }
+
+    unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        unsafe {
+            if code == HC_ACTION as i32 {
+                let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+                if !kb.flags.contains(LLKHF_INJECTED) {
+                    let vk = kb.vkCode as u16;
+                    let msg = wparam.0 as u32;
+                    let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+                    let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+                    if is_down || is_up {
+                        let action = {
+                            let mut st = state().lock().unwrap();
+                            if is_down {
+                                // Repetido automático: ya está activa, no repetir.
+                                match st.bindings.get(&(vk, current_mods())) {
+                                    Some(id) if !st.active.contains_key(&vk) => {
+                                        st.active.insert(vk, id.clone());
+                                        Some(id.clone())
+                                    }
+                                    _ => None,
+                                }
+                            } else {
+                                st.active.remove(&vk)
+                            }
+                        };
+                        if let Some(id) = action {
+                            emit(&id, is_down);
+                        }
+                        // La tecla SIGUE su curso a la app enfocada: nunca se suprime.
+                    }
+                }
+            }
+            CallNextHookEx(None, code, wparam, lparam)
+        }
+    }
+
+    pub fn start(app: tauri::AppHandle) {
+        let _ = APP.set(app);
+        std::thread::spawn(move || unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let Ok(module) = GetModuleHandleW(windows::core::PCWSTR::null()) else {
+                return;
+            };
+            let Ok(hook) =
+                SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), Some(module.into()), 0)
+            else {
+                return;
+            };
+            let mut msg: MSG = std::mem::zeroed();
+            loop {
+                let r = GetMessageW(&mut msg, None, 0, 0);
+                if r.0 <= 0 {
+                    break;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            let _ = UnhookWindowsHookEx(hook);
+        });
+    }
+}
+
+/// Registra las teclas que el hook va a observar (combos lógicos del front,
+/// ej. "Control+Shift+M", "V", "Ñ"). Solo durante una llamada: fuera de la
+/// llamada el hook no tiene bindings y no dispara nada.
+#[cfg(target_os = "windows")]
+#[tauri::command]
+fn set_hook_keys(
+    mute_key: Option<String>,
+    ptt_key: Option<String>,
+    yell_toggle_key: Option<String>,
+    yell_ptt_key: Option<String>,
+) -> Result<Vec<String>, String> {
+    Ok(keyboard_hook::set_keys([
+        ("mute", mute_key),
+        ("ptt", ptt_key),
+        ("yell-toggle", yell_toggle_key),
+        ("yell-ptt", yell_ptt_key),
+    ]))
+}
+
+#[cfg(not(target_os = "windows"))]
+#[tauri::command]
+fn set_hook_keys(
+    _mute_key: Option<String>,
+    _ptt_key: Option<String>,
+    _yell_toggle_key: Option<String>,
+    _yell_ptt_key: Option<String>,
+) -> Result<Vec<String>, String> {
+    Ok(Vec::new())
+}
+
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
@@ -284,10 +541,19 @@ fn main() {
         )
         .manage(HotkeyMap(Mutex::new(HashMap::new())))
         .manage(TrayState(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![set_hotkeys, set_tray_state])
+        .invoke_handler(tauri::generate_handler![
+            set_hotkeys,
+            set_tray_state,
+            set_hook_keys
+        ])
         .setup(|app| {
             // Que el mezclador de volumen nos nombre "DSlite" (no WebView2).
             start_mixer_naming_thread();
+
+            // Hook de teclado que observa sin bloquear (como Discord):
+            // las teclas asignadas siguen llegando a las demás apps.
+            #[cfg(target_os = "windows")]
+            keyboard_hook::start(app.app_handle().clone());
 
             // Al cerrar con la X: ocultar en la bandeja en vez de salir.
             let window = app

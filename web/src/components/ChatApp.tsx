@@ -112,34 +112,6 @@ function comboFromEvent(e: globalThis.KeyboardEvent): string | null {
   return [...mods, k].join("+");
 }
 
-function toAccelerator(combo: string): string | null {
-  if (!combo) return null;
-  return combo.split("+").map((p) => {
-    if (p === "Control") return "Ctrl";
-    if (p === "Meta") return "Super";
-    // Teclas de teclado en español: el parser de atajos no conoce "Ñ" ni "|"
-    // (no son códigos físicos); su posición física es Semicolon / Backslash
-    // (en Windows la VK de esa posición ES la Ñ / la | en layout español).
-    if (p === "Ñ") return "Semicolon";
-    if (p === "|") return "Backslash";
-    if (/^[A-Z]$/.test(p)) return `Key${p}`;
-    if (/^\d$/.test(p)) return `Digit${p}`;
-    return p;
-  }).join("+");
-}
-
-// ¿El combo puede registrarse como atajo GLOBAL del sistema? Solo si lleva
-// Ctrl, Alt o Meta (Win), o es una tecla de función (F1-F12). Una tecla
-// suelta (una letra, Shift+X, la Ñ...) registrada globalmente se traga esa
-// tecla en TODAS las apps y deja de poder escribirse: esas quedan solo
-// locales (funcionan con DSlite en primer plano; en el resto, escriben).
-function isGlobalCombo(combo: string): boolean {
-  if (!combo) return false;
-  const parts = combo.split("+");
-  if (parts.some((p) => p === "Control" || p === "Alt" || p === "Meta")) return true;
-  return /^F\d{1,2}$/.test(parts[parts.length - 1]);
-}
-
 function isEditableTarget(e: globalThis.KeyboardEvent): boolean {
   const t = e.target as HTMLElement | null;
   return !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
@@ -1394,13 +1366,6 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             const field = capturingKey === "mute" ? "muteKey" : capturingKey === "ptt" ? "pttKey" : capturingKey === "yell-toggle" ? "yellToggleKey" : "yellPttKey";
             setAudioSettings((s) => ({ ...s, [field]: combo }));
             setCapturingKey(null);
-            if ("__TAURI_INTERNALS__" in window && !isGlobalCombo(combo)) {
-              pushToast({
-                title: "Atajo solo local",
-                text: `«${combo}» no lleva Ctrl/Alt/Win: funciona con DSlite en primer plano, pero en otras apps la tecla escribe normal (no queda bloqueada). Para segundo plano grabá una combinación con Ctrl o Alt, p. ej. Ctrl+M.`,
-                durationMs: 12000,
-              });
-            }
           }
         }
         return;
@@ -1408,11 +1373,10 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       if (e.repeat || isEditableTarget(e)) return;
       const combo = comboFromEvent(e);
       if (!combo) return;
-      // En escritorio, los combos registrados globalmente (Ctrl/Alt/Win o
-      // F-key, solo durante una llamada) los atiende el registro del
-      // sistema —funciona en bandeja—: no duplicar acá. Las teclas sueltas
-      // no se registran a propósito (bloquearían la escritura en otras
-      // apps), así que esas se atienden acá, solo con DSlite en primer plano.
+      // En escritorio, los combos que observa el hook de bajo nivel (solo
+      // durante una llamada) ya disparan la acción desde Rust —funciona
+      // en bandeja y sin bloquear la tecla en otras apps—: no duplicar acá.
+      // El resto se atiende localmente, solo con DSlite en primer plano.
       if (inTauriGlobalRef.current && globalCombosRef.current.has(combo)) return;
       if (audioSettings.yellToggleKey && combo === audioSettings.yellToggleKey) {
         e.preventDefault();
@@ -1447,6 +1411,13 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   // Acción del atajo global, siempre con el estado del último render: el
   // listener no necesita re-registrarse cuando cambia el muteo.
   hotkeyActionRef.current = (id, state) => {
+    // Escribiendo en un campo de la propia app, la tecla es para el texto:
+    // no disparar la acción (el hook la deja pasar igual al campo). Con la
+    // ventana oculta/en bandeja esto no aplica.
+    if (state === "pressed" && document.visibilityState === "visible") {
+      const ae = document.activeElement as HTMLElement | null;
+      if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable)) return;
+    }
     if (id === "mute" && state === "pressed") {
       if (dmCallRef.current) toggleDmMute();
       else if (joinedVoiceRef.current) toggleMute();
@@ -1467,15 +1438,11 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   // segundo plano. Al grabar una tecla nueva se desregistra temporalmente
   // ese slot para capturarla en el front. La tecla de PTT solo se registra
   // si el push-to-talk está activado.
-  // Y clave: los atajos globales SOLO se registran mientras estás en una
-  // llamada (canal de voz o directa). Fuera de la llamada las teclas quedan
-  // totalmente libres en las demás apps (un registro global se las traga
-  // aunque la app esté en la bandeja). Todas las acciones ya exigían estar
-  // en llamada, así que no se pierde nada.
-  // Además, a nivel sistema solo van combos con Ctrl/Alt/Win o F-keys
-  // (isGlobalCombo): una tecla suelta registrada globalmente deja de poder
-  // escribirse en cualquier otra aplicación, incluso durante la llamada.
-  // Las sueltas quedan locales (primer plano) vía el handler de teclado.
+  // Y clave: el hook solo observa mientras estás en una llamada (canal de
+  // voz o directa). Fuera de la llamada no hay bindings y no dispara nada.
+  // El hook NUNCA suprime la tecla: llega a la app enfocada (escribe/actúa)
+  // y además ejecuta la acción acá, como el push-to-talk de Discord. Por
+  // eso cualquier tecla sirve, incluso sueltas (Ñ, |, una letra).
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
     let unlisten: (() => void) | undefined;
@@ -1487,11 +1454,11 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
         const inCall = joinedVoiceId !== null || dmCall !== null;
         const sentCombos: string[] = [];
         const regCombo = (combo: string, enabled = true): string | null => {
-          if (!inCall || !enabled || !combo || !isGlobalCombo(combo)) return null;
+          if (!inCall || !enabled || !combo) return null;
           sentCombos.push(combo);
-          return toAccelerator(combo);
+          return combo; // el hook de Rust mapea el combo lógico a VK
         };
-        const errors = await invoke<string[]>("set_hotkeys", {
+        const errors = await invoke<string[]>("set_hook_keys", {
           muteKey: capturingKey === "mute" ? null : regCombo(audioSettings.muteKey),
           pttKey: capturingKey === "ptt" ? null : regCombo(audioSettings.pttKey, audioSettings.pttEnabled),
           yellToggleKey: capturingKey === "yell-toggle" ? null : regCombo(audioSettings.yellToggleKey),
@@ -3862,7 +3829,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           </div>
 
           <p className="modal-hint">
-            Para que un atajo funcione con DSlite en segundo plano (bandeja), combinálo con Ctrl o Alt (p. ej. Ctrl+M) o usá una tecla F. Las teclas sueltas no se bloquean en otras apps: funcionan solo con DSlite en primer plano.
+            Las teclas asignadas funcionan en DSlite y en otras aplicaciones mientras dure la llamada: la tecla llega a la app que estás usando (escribe/actúa normal) y además dispara la acción en DSlite, como en Discord. Fuera de una llamada ninguna tecla queda interceptada.
           </p>
 
           <div className="audio-settings__row">
