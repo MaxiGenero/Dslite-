@@ -143,9 +143,23 @@ function isGlobalCombo(combo: string): boolean {
   return /^F\d{1,2}$/.test(parts[parts.length - 1]);
 }
 
-function isEditableTarget(e: globalThis.KeyboardEvent): boolean {
-  const t = e.target as HTMLElement | null;
-  return !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
+// Campos donde se escribe (o se elige tecleando): ahí una tecla suelta
+// (U, V, Ñ) es para el campo y no dispara el atajo. Deslizadores, casillas,
+// opciones y botones NO cuentan: con el foco en ellos el atajo tiene que
+// andar igual (antes cualquier <input> lo frenaba, incluidos los de
+// Configuración → Sonido, y con DSlite al frente el atajo "no andaba").
+const NON_TEXT_INPUT_TYPES = new Set(["button", "checkbox", "color", "file", "image", "radio", "range", "reset", "submit"]);
+function isTextEntry(el: EventTarget | Element | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  if (el.isContentEditable || el.tagName === "TEXTAREA" || el.tagName === "SELECT") return true;
+  return el instanceof HTMLInputElement && !NON_TEXT_INPUT_TYPES.has(el.type);
+}
+
+// ¿El atajo frena porque estás escribiendo? Solo si es una tecla que
+// escribe: con Ctrl/Alt/Win o una F se dispara igual (no escribe nada y,
+// con el respaldo de RegisterHotKey, Windows ni siquiera se la pasa al campo).
+function blockedByTyping(combo: string, target: EventTarget | Element | null): boolean {
+  return isTextEntry(target) && !isGlobalCombo(combo);
 }
 
 function loadAudioSettings(): AudioSettings {
@@ -1926,6 +1940,13 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     dmStreamRef.current?.getAudioTracks().forEach((track) => { track.enabled = dmOn; });
   }, [muted, forcedMute, deafened, dmMuted, dmDeafened, pttHeld, yellActive, audioSettings.pttEnabled, joinedVoiceId, dmCall?.callId]);
 
+  // Cerrar Configuración apaga "Grabar tecla": si no, la captura quedaba
+  // prendida (el atajo dejaba de andar, incluso en segundo plano) y la
+  // próxima tecla en cualquier lado se grababa como atajo (Borrar lo borraba).
+  useEffect(() => {
+    if (!audioSettingsOpen) setCapturingKey(null);
+  }, [audioSettingsOpen]);
+
   // Atajos de teclado: grabar tecla (en el panel de sonido) + PTT / mute rápido.
   // No actúan mientras se escribe en un campo de texto.
   useEffect(() => {
@@ -1948,9 +1969,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
         }
         return;
       }
-      if (e.repeat || isEditableTarget(e)) return;
+      if (e.repeat) return;
       const combo = comboFromEvent(e);
-      if (!combo) return;
+      if (!combo || blockedByTyping(combo, e.target)) return;
       // En escritorio, los combos que observa el hook de bajo nivel (solo
       // durante una llamada) ya disparan la acción desde Rust —funciona
       // en bandeja y sin bloquear la tecla en otras apps—: no duplicar acá.
@@ -2001,8 +2022,11 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     // detrás con el campo retenido— el foco lo tiene la otra app y la
     // acción sí se dispara, igual que en Discord.
     if (state === "pressed" && document.visibilityState === "visible" && document.hasFocus()) {
-      const ae = document.activeElement as HTMLElement | null;
-      if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable)) return;
+      const combo = id === "mute" ? audioSettings.muteKey
+        : id === "ptt" ? audioSettings.pttKey
+          : id === "yell-toggle" ? audioSettings.yellToggleKey
+            : audioSettings.yellPttKey;
+      if (blockedByTyping(combo, document.activeElement)) return;
     }
     if (id === "mute" && state === "pressed") {
       if (dmCallRef.current) toggleDmMute();
