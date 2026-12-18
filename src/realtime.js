@@ -210,6 +210,8 @@ export class RealtimeHub {
     if (msg?.type === "PING") this.send(client, "PONG", {});
     else if (msg?.type === "VOICE_JOIN") this.joinVoice(client, msg.data ?? {});
     else if (msg?.type === "VOICE_LEAVE") this.leaveVoice(client);
+    else if (msg?.type === "VOICE_ROSTER") this.sendVoiceRoster(client, msg.data ?? {});
+    else if (msg?.type === "VOICE_SELF") this.relayVoiceSelf(client, msg.data ?? {});
     else if (msg?.type === "YELL_START") this.startYell(client, msg.data ?? {});
     else if (msg?.type === "YELL_STOP") this.stopYell(client);
     else if (msg?.type === "SIGNAL") this.forwardSignal(client, msg.data ?? {});
@@ -254,6 +256,39 @@ export class RealtimeHub {
     });
   }
 
+  // Foto de quién está en voz en un servidor. El cliente la pide al abrir el
+  // servidor o al reconectarse: sin esto, quien llega tarde ve las salas
+  // vacías hasta que alguien entra o sale. Las salas privadas que no puede
+  // ver quedan afuera, igual que en los avisos VOICE_STATE.
+  sendVoiceRoster(client, data) {
+    const serverId = Number(data.server_id);
+    if (!client.serverIds.has(serverId)) return;
+    const users = [];
+    for (const other of this.clients) {
+      if (other.voice?.serverId !== serverId) continue;
+      const channel = q.channelById.get(other.voice.channelId);
+      if (!channel || !channelVisible(channel, client.userId)) continue;
+      users.push({
+        user_id: other.userId, client_id: other.clientId, channel_id: other.voice.channelId,
+        muted: Boolean(other.selfMuted), deafened: Boolean(other.selfDeafened),
+      });
+    }
+    this.send(client, "VOICE_ROSTER", { server_id: serverId, users });
+  }
+
+  // Micrófono / auriculares que cada uno apaga por su cuenta: los demás lo
+  // ven en su tarjeta ("Micrófono apagado"). No toca el audio, solo avisa.
+  relayVoiceSelf(client, data) {
+    if (!client.voice) return;
+    client.selfMuted = Boolean(data.muted);
+    client.selfDeafened = Boolean(data.deafened);
+    this.broadcastChannelEvent(q.channelById.get(client.voice.channelId), "VOICE_SELF", {
+      user_id: client.userId, client_id: client.clientId,
+      server_id: client.voice.serverId, channel_id: client.voice.channelId,
+      muted: client.selfMuted, deafened: client.selfDeafened,
+    });
+  }
+
   joinVoice(client, data) {
     const serverId = Number(data.server_id);
     const channelId = Number(data.channel_id);
@@ -290,7 +325,10 @@ export class RealtimeHub {
 
     const peers = [...this.clients]
       .filter((c) => c !== client && c.voice?.serverId === serverId && c.voice.channelId === channelId)
-      .map((c) => ({ user_id: c.userId, client_id: c.clientId }));
+      .map((c) => ({
+        user_id: c.userId, client_id: c.clientId,
+        muted: Boolean(c.selfMuted), deafened: Boolean(c.selfDeafened),
+      }));
     this.send(client, "VOICE_PEERS", { server_id: serverId, channel_id: channelId, peers });
     this.broadcastChannelEvent(channel, "VOICE_STATE", {
       user_id: client.userId, client_id: client.clientId,
@@ -486,7 +524,8 @@ export class RealtimeHub {
 
   forwardSignal(client, data) {
     if (!client.voice) return;
-    if (!["offer", "answer", "ice", "yell-end", "screen-watch"].includes(data.kind) || data.payload === undefined) return;
+    // "screen-avail" avisa "estoy compartiendo" (sin él, nadie ve "Ver transmisión").
+    if (!["offer", "answer", "ice", "yell-end", "screen-watch", "screen-avail"].includes(data.kind) || data.payload === undefined) return;
     const target = this.clientById(Number(data.to_client_id));
     if (!target || target === client || !target.voice) return;
     if (target.voice.serverId !== client.voice.serverId) return;

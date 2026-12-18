@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type CSSProperties } from "react";
 import { Alert, Avatar, Badge, Button, Checkbox, Input, Modal, Select, type BadgeTone } from "@ds/components/index.ts";
 import {
   ApiError,
@@ -202,6 +202,12 @@ const PERM_DEFS: { bit: number; label: string; hint: string }[] = [
 
 const ROLE_LABEL: Record<MemberRole, string> = { owner: "Propietario", admin: "Administrador", member: "Usuario" };
 const ROLE_TONE: Record<MemberRole, BadgeTone> = { owner: "brand", admin: "warning", member: "neutral" };
+const SCREEN_QUALITY_LABEL: Record<string, string> = {
+  "480p15": "480p · 15 fps",
+  "720p30": "720p · 30 fps",
+  "1080p30": "1080p · 30 fps",
+  "1080p60": "1080p · 60 fps",
+};
 
 function initials(name: string): string {
   return name.trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase()).join("") || "?";
@@ -289,6 +295,77 @@ function LockIcon() {
   return <LineIcon><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></LineIcon>;
 }
 
+function UserPlusIcon() {
+  return <LineIcon><circle cx="9" cy="8" r="4" /><path d="M2 21a7 7 0 0 1 14 0M19 8v6M16 11h6" /></LineIcon>;
+}
+
+function LeaveIcon() {
+  return <LineIcon><path d="M15 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4M10 17l-5-5 5-5M5 12h11" /></LineIcon>;
+}
+
+function JoinIcon() {
+  return <LineIcon><path d="M15 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4M10 17l5-5-5-5M15 12H4" /></LineIcon>;
+}
+
+// Micrófono y auriculares de línea (la barra de voz): apagados llevan la diagonal.
+function MicLineIcon({ off = false }: { off?: boolean }) {
+  return (
+    <LineIcon>
+      <path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z" />
+      <path d="M19 11a7 7 0 0 1-14 0M12 18v3" />
+      {off && <path d="M3 3l18 18" />}
+    </LineIcon>
+  );
+}
+
+function HeadphonesIcon({ off = false }: { off?: boolean }) {
+  return (
+    <LineIcon>
+      <path d="M4 15v-3a8 8 0 0 1 16 0v3" />
+      <rect x="3" y="14" width="5" height="7" rx="1" />
+      <rect x="16" y="14" width="5" height="7" rx="1" />
+      {off && <path d="M3 3l18 18" />}
+    </LineIcon>
+  );
+}
+
+function SpeakerXIcon() {
+  return <LineIcon><path d="M11 5 6 9H3v6h3l5 4z" /><path d="M16 9l6 6M22 9l-6 6" /></LineIcon>;
+}
+
+function EyeIcon() {
+  return <LineIcon><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></LineIcon>;
+}
+
+function NoiseIcon() {
+  return <LineIcon><path d="M3 12h2M7 8v8M11 5v14M15 9v6M19 11v2" /></LineIcon>;
+}
+
+function PauseIcon() {
+  return <LineIcon><path d="M9 5v14M15 5v14" /></LineIcon>;
+}
+
+function PlayIcon() {
+  return <LineIcon><path d="M7 4.5v15l12-7.5z" /></LineIcon>;
+}
+
+function HelpIcon() {
+  return <LineIcon><circle cx="12" cy="12" r="9" /><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6M12 17.5h0" /></LineIcon>;
+}
+
+function UsersIcon() {
+  return <LineIcon><circle cx="9" cy="8" r="4" /><path d="M2 21a7 7 0 0 1 14 0M16 4a4 4 0 0 1 0 8M22 21a7 7 0 0 0-4-6.3" /></LineIcon>;
+}
+
+function SlidersIcon() {
+  return (
+    <LineIcon>
+      <path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12" />
+      <circle cx="16" cy="6" r="2" /><circle cx="10" cy="12" r="2" /><circle cx="18" cy="18" r="2" />
+    </LineIcon>
+  );
+}
+
 function StatusDot({ status }: { status?: UserStatus | string }) {
   const s = status ?? "online";
   return <span className={`status-dot status-dot--${s}`} aria-hidden="true" />;
@@ -357,6 +434,8 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const [error, setError] = useState<string | null>(null);
   const [wsStatus, setWsStatus] = useState<WsStatus>("connecting");
   const [voiceUsers, setVoiceUsers] = useState<VoiceUser[]>([]);
+  // Micrófono/auriculares que cada uno apagó por su cuenta (por client_id).
+  const [peerSelf, setPeerSelf] = useState<Record<number, { muted: boolean; deafened: boolean }>>({});
   const [joinedVoiceId, setJoinedVoiceId] = useState<number | null>(null);
   const [muted, setMuted] = useState(false);
   const [joiningVoice, setJoiningVoice] = useState(false);
@@ -401,6 +480,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const [inviteTargetId, setInviteTargetId] = useState<number | null>(null);
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(loadAudioSettings);
   const [audioSettingsOpen, setAudioSettingsOpen] = useState(false);
+  const [membersHidden, setMembersHidden] = useState(() => {
+    try { return localStorage.getItem("dslite.membersHidden") === "1"; } catch { return false; }
+  });
   const [hookStatus, setHookStatus] = useState("");
   // Inicio / amigos / mensajes directos
   const [homeOpen, setHomeOpen] = useState(false);
@@ -443,6 +525,10 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const [shareAvail, setShareAvail] = useState<Record<string, boolean>>({});
   const [watchingShares, setWatchingShares] = useState<Record<string, boolean>>({});
   const [pausedShares, setPausedShares] = useState<Record<string, boolean>>({});
+  // Copia para callbacks de WebRTC (si el video se corta por una pausa mía,
+  // el escenario queda abierto con "Pausado para vos").
+  const pausedSharesRef = useRef<Record<string, boolean>>({});
+  useEffect(() => { pausedSharesRef.current = pausedShares; }, [pausedShares]);
   const [screenPausedSelf, setScreenPausedSelf] = useState(false);
   const [screenQuality, setScreenQuality] = useState("720p30");
   const [showVoiceHelp, setShowVoiceHelp] = useState(false);
@@ -541,6 +627,16 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const serverIconInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => { selectedServerIdRef.current = selectedServerId; }, [selectedServerId]);
+  useEffect(() => {
+    try { localStorage.setItem("dslite.membersHidden", membersHidden ? "1" : "0"); } catch { /* sin storage */ }
+  }, [membersHidden]);
+  // Los demás ven mi micrófono/auriculares apagados en mi tarjeta. Se reenvía
+  // al entrar a una sala y al reconectar (VOICE_JOIN sale antes que esto).
+  useEffect(() => {
+    if (joinedVoiceId === null || wsStatus !== "connected") return;
+    sendWs("VOICE_SELF", { muted: muted || forcedMute, deafened });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [muted, deafened, forcedMute, joinedVoiceId, wsStatus]);
   useEffect(() => { dmPeerRef.current = dmPeer; }, [dmPeer]);
   useEffect(() => {
     const el = dmScrollRef.current;
@@ -573,7 +669,11 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     : 0;
   const focusedShareKey =
     watchingKey === "me" && screenStream ? "me"
-    : watchingKey && remoteVideos[watchingKey] && (watchingShares[watchingKey] || pausedShares[watchingKey]) && !hiddenShares[watchingKey] ? watchingKey
+    // Pausado para mí: el video deja de llegar, pero el escenario sigue
+    // abierto con el cartel "Pausado para vos" (y el botón Reanudar).
+    : watchingKey && !hiddenShares[watchingKey]
+      && ((watchingShares[watchingKey] && remoteVideos[watchingKey]) || (pausedShares[watchingKey] && shareAvail[watchingKey]))
+      ? watchingKey
     : null;
   const focusedStream = focusedShareKey === "me" ? screenStream : focusedShareKey ? remoteVideos[focusedShareKey] : null;
   const focusedMember = focusedShareKey && focusedShareKey !== "me"
@@ -587,7 +687,12 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const visibleRemoteShares = Object.entries(remoteVideos).filter(
     ([k]) => k !== focusedShareKey && watchingShares[k] && !hiddenShares[k],
   );
-  const anyShares = !!screenStream || Object.keys(remoteVideos).some((k) => watchingShares[k]);
+  // Sala de voz abierta: quiénes están y si hay una transmisión a la vista
+  // (con escenario, las tarjetas pasan a una fila de fichas).
+  const roomUsers = currentChannel?.type === "voice" ? voiceUsers.filter((v) => v.channel_id === currentChannel.id) : [];
+  const stageOn = !!focusedShareKey;
+  const thumbsOn = (!!screenStream && focusedShareKey !== "me") || visibleRemoteShares.length > 0;
+  const roomCols = roomUsers.length <= 1 ? 1 : roomUsers.length <= 4 ? 2 : roomUsers.length <= 9 ? 3 : 4;
   const canPickOutput = typeof HTMLAudioElement !== "undefined" && "setSinkId" in HTMLAudioElement.prototype;
 
   const handleError = useCallback((err: unknown) => {
@@ -968,7 +1073,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             delete next[key];
             return next;
           });
-          setWatchingKey((prev) => (prev === key ? null : prev));
+          if (!pausedSharesRef.current[key]) setWatchingKey((prev) => (prev === key ? null : prev));
         };
         return;
       }
@@ -1578,6 +1683,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       // Al video no lo mando a nadie todavía: cada uno lo pide con
       // "Ver transmisión" y recién ahí se activa la pista hacia ese par.
       announceScreenAvailable(true);
+      // Mi pantalla se abre en el escenario (Pausar, Cambiar, Calidad a mano),
+      // salvo que ya esté mirando la de otro.
+      setWatchingKey((prev) => prev ?? "me");
     } catch {
       pushToast({ title: "Compartir pantalla", text: "No se pudo compartir la pantalla (permiso denegado o no soportado por este navegador)." });
     }
@@ -1658,6 +1766,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       delete n[key];
       return n;
     });
+    pausedSharesRef.current = { ...pausedSharesRef.current, [key]: true };
     setPausedShares((prev) => ({ ...prev, [key]: true }));
     // El escenario queda abierto mostrando el overlay "Pausado para vos".
   }
@@ -2027,6 +2136,8 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     // La voz pertenece al servidor anterior: salgo y limpio la presencia.
     if (joinedVoiceRef.current && joinedVoiceRef.current.serverId !== selectedServerId) leaveVoice();
     setVoiceUsers([]);
+    // Quién ya está en voz acá (si el socket todavía no abrió, lo pide READY).
+    if (selectedServerId !== null) sendWs("VOICE_ROSTER", { server_id: selectedServerId });
     if (selectedServerId === null) {
       setChannels([]);
       setMembers([]);
@@ -2129,6 +2240,11 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             attempt = 0;
             setWsStatus("connected");
             myClientIdRef.current = (data as { client_id: number }).client_id;
+            // Foto de quién está en voz en el servidor abierto: sin esto, al
+            // entrar o reconectar las salas se ven vacías hasta que alguien se mueve.
+            if (selectedServerIdRef.current !== null) {
+              sendWs("VOICE_ROSTER", { server_id: selectedServerIdRef.current });
+            }
             // Si me reconecto estando en un canal de voz, el socket anterior
             // murió: cierro los peers viejos y re-entro (VOICE_PEERS reinicia
             // las conexiones como cuando me uní por primera vez).
@@ -2367,12 +2483,17 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             break;
           }
           case "VOICE_PEERS": {
-            const d = data as { server_id: number; channel_id: number; peers: { user_id: number; client_id: number }[] };
+            const d = data as { server_id: number; channel_id: number; peers: { user_id: number; client_id: number; muted?: boolean; deafened?: boolean }[] };
             if (d.server_id !== selectedServerIdRef.current || !joinedVoiceRef.current) break;
             setVoiceUsers((prev) => [
               ...prev.filter((v) => v.channel_id !== d.channel_id),
               ...d.peers.map((p) => ({ user_id: p.user_id, client_id: p.client_id, channel_id: d.channel_id })),
             ]);
+            setPeerSelf((prev) => {
+              const next = { ...prev };
+              for (const p of d.peers) next[p.client_id] = { muted: !!p.muted, deafened: !!p.deafened };
+              return next;
+            });
             // El recién llegado inicia la conexión con cada uno de los presentes
             // (nunca con su propia cuenta desde otra pestaña: se escucharía a sí mismo).
             d.peers.forEach((p) => {
@@ -2380,6 +2501,20 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                 createPeerConnection(p.user_id, p.client_id, true);
               }
             });
+            break;
+          }
+          case "VOICE_ROSTER": {
+            // El hub la arma en el momento: reemplaza la lista entera (los
+            // VOICE_STATE que lleguen después ya son posteriores a la foto).
+            const d = data as { server_id: number; users: (VoiceUser & { muted?: boolean; deafened?: boolean })[] };
+            if (d.server_id !== selectedServerIdRef.current) break;
+            setVoiceUsers(d.users.map((u) => ({ user_id: u.user_id, client_id: u.client_id, channel_id: u.channel_id })));
+            setPeerSelf(Object.fromEntries(d.users.map((u) => [u.client_id, { muted: !!u.muted, deafened: !!u.deafened }])));
+            break;
+          }
+          case "VOICE_SELF": {
+            const d = data as { client_id: number; muted: boolean; deafened: boolean };
+            setPeerSelf((prev) => ({ ...prev, [d.client_id]: { muted: !!d.muted, deafened: !!d.deafened } }));
             break;
           }
           case "SPEAKING": {
@@ -2408,6 +2543,12 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             } else {
               if (d.user_id !== user.id) playTone("leave");
               setVoiceUsers((prev) => prev.filter((v) => v.client_id !== d.client_id));
+              setPeerSelf((prev) => {
+                if (!(d.client_id in prev)) return prev;
+                const next = { ...prev };
+                delete next[d.client_id];
+                return next;
+              });
               closePeer(peerKey(d.user_id, d.client_id));
               setSpeakingUsers((prev) => {
                 const k = peerKey(d.user_id, d.client_id);
@@ -3232,7 +3373,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     : { tone: "danger" as const, text: "● Sin conexión" };
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${membersHidden ? " app-shell--sin-miembros" : ""}`}>
       {/* ── Riel de servidores ─────────────────────────────────────────── */}
       <nav className="server-rail" aria-label="Mis servidores">
         <button
@@ -3510,7 +3651,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                           )}
                           <span className="voice-users__name" style={member?.name_color ? { color: member.name_color } : undefined}>
                             {member?.display_name ?? member?.username ?? `Usuario ${v.user_id}`}
-                            {(isMe ? (muted || deafened || forcedMute) : !!mutedPeers[peerKey(v.user_id, v.client_id)]) && <MicIcon off />}
+                            {(isMe ? (muted || deafened || forcedMute) : !!mutedPeers[peerKey(v.user_id, v.client_id)] || !!peerSelf[v.client_id]?.muted || !!peerSelf[v.client_id]?.deafened) && <MicIcon off />}
                             {(isMe ? ownLevel === "soft" : speakingLevel[peerKey(v.user_id, v.client_id)] === "soft") && (
                               <span className="voice-users__noise" aria-label="Ruido de fondo">ruido</span>
                             )}
@@ -3576,6 +3717,35 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             </span>
             {currentChannel?.topic && <span className="main-header__topic">{currentChannel.topic}</span>}
           </div>
+          {!homeOpen && currentChannel?.type === "voice" && (
+            <>
+              <span className="main-header__meta">
+                {focusedShareKey && focusedShareKey !== "me"
+                  ? `Mirando la pantalla de ${focusedName}`
+                  : `${roomUsers.length} en la sala`}
+              </span>
+              <span className="main-header__spacer" />
+              <button
+                type="button"
+                className="main-header__btn main-header__members"
+                aria-pressed={!membersHidden}
+                title={membersHidden ? "Mostrar la lista de miembros" : "Ocultar la lista de miembros"}
+                onClick={() => setMembersHidden((v) => !v)}
+              >
+                <UsersIcon /> Miembros
+              </button>
+              <button
+                type="button"
+                className="main-header__btn main-header__btn--icon"
+                aria-label="Ayuda de la sala de voz"
+                title="Ayuda de la sala de voz"
+                aria-expanded={showVoiceHelp}
+                onClick={() => setShowVoiceHelp((v) => !v)}
+              >
+                <HelpIcon />
+              </button>
+            </>
+          )}
           {!homeOpen && currentServer && currentChannel?.type === "text" && (
             <div className="main-search">
               <SearchIcon />
@@ -3627,7 +3797,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
               <PinIcon />
             </button>
           )}
-          <Badge tone={wsBadge.tone}>{wsBadge.text}</Badge>
+          {wsStatus !== "connected" && <Badge tone={wsBadge.tone}>{wsBadge.text}</Badge>}
         </header>
 
         {error && (
@@ -3902,354 +4072,436 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             <Button type="button" onClick={() => { setModalError(null); setServerModalOpen(true); }}>Crear mi primer servidor</Button>
           </div>
         ) : currentChannel?.type === "voice" ? (
-          <div className="voice-lobby">
-            <span className="main-empty__emoji" aria-hidden="true">🔊</span>
-            <h2>Canal de voz: {currentChannel.name}</h2>
-            <div className="voice-lobby__help-row">
-              <button
-                type="button"
-                className="icon-btn voice-lobby__help-btn"
-                title="Ayuda de voz"
-                aria-label="Mostrar u ocultar la ayuda de voz"
-                aria-expanded={showVoiceHelp}
-                onClick={() => setShowVoiceHelp((v) => !v)}
-              >
-                ?
-              </button>
-            </div>
-            {showVoiceHelp && (
-              <p className="voice-lobby__hint">
-                {joinedVoiceId === currentChannel.id
-                  ? othersInVoice > 0
-                    ? `Estás conectado con ${othersInVoice} usuario${othersInVoice === 1 ? "" : "s"}.`
-                    : "Estás conectado — esperando a otros…"
-                  : "Unite para hablar con los demás miembros en vivo. Doble click en el canal o el botón de abajo."}
-              </p>
-            )}
+          <div className={`voice-room${stageOn ? " voice-room--stage" : ""}`}>
+            <section className="voice-room__floor" aria-label={stageOn ? "Transmisión" : "Participantes"}>
+              <span className="voice-room__mark" aria-hidden="true"><span>{currentChannel.name}</span></span>
 
-            {voiceError && (
-              <Alert tone="danger" title="Voz" onDismiss={() => setVoiceError(null)}>{voiceError}</Alert>
-            )}
-
-            <ul className="voice-lobby__users">
-              {voiceUsers.filter((v) => v.channel_id === currentChannel.id).length === 0 && (
-                <li className="voice-lobby__empty">Todavía no hay nadie conectado.</li>
+              {showVoiceHelp && (
+                <div className="voice-room__help" id="ayuda-sala-voz">
+                  <p className="voice-room__hint">
+                    {joinedVoiceId === currentChannel.id
+                      ? othersInVoice > 0
+                        ? `Estás conectado con ${othersInVoice} usuario${othersInVoice === 1 ? "" : "s"}.`
+                        : "Estás conectado — esperando a otros…"
+                      : "Unite para hablar con los demás miembros en vivo. Doble click en el canal o el botón de abajo."}
+                  </p>
+                  <p className="voice-room__note">
+                    Audio peer-to-peer (WebRTC) entre los conectados. El navegador va a pedir permiso de micrófono.
+                    Tip: doble click en el canal de la lista también te une directo.
+                    Compartiendo una <strong>pestaña</strong>, su audio también se escucha; pantalla/ventana no traen audio del sistema.
+                    {audioSettings.pttEnabled && (
+                      <> Estás en modo <strong>pulsar para hablar</strong> ({audioSettings.pttKey || "sin tecla asignada"}): mantenela para que te escuchen.</>
+                    )}
+                  </p>
+                </div>
               )}
-              {voiceUsers.filter((v) => v.channel_id === currentChannel.id).map((v) => {
-                const member = members.find((m) => m.id === v.user_id);
-                const isMe = v.client_id === myClientIdRef.current;
-                const isSpeaking = speaking[isMe ? "me" : peerKey(v.user_id, v.client_id)] || !!speakingUsers[peerKey(v.user_id, v.client_id)];
-                // Solo si yo también estoy en este canal tengo conexión con el otro.
-                const link = !isMe && joinedVoiceId === currentChannel.id && v.user_id !== user.id
-                  ? peerStatus[peerKey(v.user_id, v.client_id)] ?? "new"
-                  : null;
-                const linkLabel = link === "failed" || link === "disconnected" ? "sin conexión"
-                  : link === "new" || link === "connecting" ? "conectando…" : null;
-                const peerMuted = !!mutedPeers[peerKey(v.user_id, v.client_id)];
-                const shareKey = peerKey(v.user_id, v.client_id);
-                const isNoisy = !isSpeaking && (isMe ? ownLevel === "soft" : speakingLevel[shareKey] === "soft");
-                return (
-                  <li
-                    key={v.client_id}
-                    className={`voice-lobby__user${isSpeaking ? " voice-lobby__user--speaking" : ""}${isNoisy ? " voice-lobby__user--noisy" : ""}`}
-                    onContextMenu={(e) => openCtxMenu(e, {
-                      id: v.user_id,
-                      username: member?.username ?? "",
-                      display_name: member?.display_name ?? `Usuario ${v.user_id}`,
-                      avatar_url: member?.avatar_url,
-                      name_color: member?.name_color,
-                    })}
-                  >
-                    <span className={`avatar-wrap${isSpeaking ? " avatar-wrap--speaking" : ""}`}>
-                      <Avatar name={member?.display_name ?? `Usuario ${v.user_id}`} size="md" src={member?.avatar_url ?? undefined} />
-                    </span>
-                    <span className="voice-lobby__user-name" style={member?.name_color ? { color: member.name_color } : undefined}>
-                      {member?.display_name ?? member?.username ?? `Usuario ${v.user_id}`}
-                      {isMe ? " (vos)" : ""}
-                    </span>
-                    {linkLabel && (
-                      <span className={`voice-lobby__link voice-lobby__link--${link === "failed" || link === "disconnected" ? "bad" : "pending"}`}>
-                        {linkLabel}
-                      </span>
-                    )}
-                    {isNoisy && <span className="voice-lobby__noise-badge">ruido de fondo</span>}
-                    {(isMe ? yellActive : !!yellUsers[peerKey(v.user_id, v.client_id)]) && (
-                      <span className="voice-lobby__yell-badge">🗣️ YELL</span>
-                    )}
-                    {(shareAvail[shareKey] || remoteVideos[shareKey]) && (
-                      isMe ? (
-                        <span className="voice-lobby__share-badge"><MonitorIcon /> Compartiendo{screenPausedSelf ? " (pausada)" : ""}</span>
-                      ) : watchingShares[shareKey] ? (
-                        <span className="voice-lobby__user-actions">
-                          <button type="button" className="voice-lobby__share-btn" onClick={() => setWatchingKey(shareKey)}>Mirando</button>
-                          <button type="button" className="icon-btn" title="Dejar de mirar" aria-label="Dejar de mirar" onClick={() => leaveWatch(shareKey)}><XIcon /></button>
-                        </span>
-                      ) : pausedShares[shareKey] ? (
-                        <button type="button" className="voice-lobby__share-btn" onClick={() => requestWatch(shareKey)}>
-                          <MonitorIcon /> Reanudar transmisión
-                        </button>
-                      ) : (
-                        <button
-                          type="button" className="voice-lobby__share-btn"
-                          title={`Ver la pantalla de ${member?.display_name ?? "este usuario"}`}
-                          aria-label={`Ver la pantalla de ${member?.display_name ?? "este usuario"}`}
-                          onClick={() => requestWatch(shareKey)}
-                        >
-                          <MonitorIcon /> Ver transmisión
-                        </button>
-                      )
-                    )}
-                    {!isMe && canKick && member && !(currentServer?.role === "admin" && member.role === "owner") && (
-                      <span className="voice-lobby__user-actions">
-                        {!(currentServer?.role === "admin" && member.role === "admin") && (
-                          <button
-                            type="button"
-                            className={`icon-btn${peerMuted ? " icon-btn--danger" : ""}`}
-                            title={peerMuted ? `Reactivar el micrófono a ${member.display_name}` : `Silenciar a ${member.display_name}`}
-                            aria-label={peerMuted ? `Reactivar el micrófono a ${member.display_name}` : `Silenciar a ${member.display_name}`}
-                            onClick={() => { void toggleUserMute(v.user_id, !peerMuted); }}
-                          >
-                            <MicIcon off={peerMuted} />
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          title={`Mover a ${member.display_name} a otro canal`}
-                          aria-label={`Mover a ${member.display_name} a otro canal`}
-                          onClick={() => openMoveModal(v)}
-                        >
-                          <ArrowRightIcon />
-                        </button>
-                      </span>
-                    )}
-                    {isMe && (
-                      <span className="voice-lobby__user-actions">
-                        <button
-                          type="button"
-                          className={`icon-btn${muted || deafened || forcedMute ? " icon-btn--danger" : ""}`}
-                          disabled={deafened || forcedMute}
-                          title={muted ? "Activar micrófono" : "Silenciar micrófono"}
-                          aria-label={muted ? "Activar micrófono" : "Silenciar micrófono"}
-                          onClick={toggleMute}
-                        >
-                          <MicIcon off={muted || deafened || forcedMute} />
-                        </button>
-                        <button
-                          type="button"
-                          className={`icon-btn${deafened ? " icon-btn--danger" : ""}`}
-                          title={deafened ? "Volver a escuchar" : "Ensordecer (sin audio)"}
-                          aria-label={deafened ? "Volver a escuchar" : "Ensordecer (sin audio)"}
-                          onClick={toggleDeafen}
-                        >
-                          <SpeakerIcon off={deafened} />
-                        </button>
-                      </span>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
 
-            {anyShares && (
-              <div className="voice-stage-wrap">
-                {focusedStream && focusedShareKey && (
-                  <div className="voice-stage" ref={stageRef}>
-                    <video
-                      className="voice-stage__video"
-                      autoPlay
-                      muted={focusedShareKey === "me"}
-                      playsInline
-                      ref={(el) => { if (el && el.srcObject !== focusedStream) el.srcObject = focusedStream; }}
-                    />
-                    {focusedShareKey && focusedShareKey !== "me" && pausedShares[focusedShareKey] && (
-                      <div className="voice-stage__paused">
-                        <span>Pausado para vos</span>
-                        <Button type="button" size="sm" onClick={() => requestWatch(focusedShareKey)}>Reanudar</Button>
-                      </div>
-                    )}
-                    <div className="voice-stage__bar">
-                      <span className={`avatar-wrap${focusedShareKey && (speaking[focusedShareKey === "me" ? "me" : focusedShareKey] || !!speakingUsers[focusedShareKey]) ? " avatar-wrap--speaking" : ""}`}>
-                        <Avatar name={focusedName} size="sm" src={focusedAvatar ?? undefined} />
-                      </span>
-                      <span style={focusedColor ? { color: focusedColor } : undefined}>{focusedName}</span>
-                      <span className="voice-stage__spacer" />
-                      {focusedShareKey !== "me" && (
-                        <input
-                          type="range"
-                          className="voice-stage__volume"
-                          min={0} max={100} step={1}
-                          value={Math.round((screenVolumes[Number(focusedShareKey.split(":")[0])] ?? 1) * 100)}
-                          aria-label="Volumen de esta transmisión"
-                          title="Volumen de esta transmisión"
-                          onChange={(e) => {
-                            const uid = Number(focusedShareKey.split(":")[0]);
-                            setScreenVolumes((prev) => ({ ...prev, [uid]: parseFloat(e.target.value) / 100 }));
-                          }}
+              {voiceError && (
+                <Alert tone="danger" title="Voz" onDismiss={() => setVoiceError(null)}>{voiceError}</Alert>
+              )}
+
+              {(stageOn || thumbsOn) && (
+                <div className={`voice-stage-wrap${stageOn ? " voice-stage-wrap--stage" : ""}`}>
+                  {focusedShareKey && (
+                    <div className="voice-stage" ref={stageRef}>
+                      {focusedStream && (
+                        <video
+                          className="voice-stage__video"
+                          autoPlay
+                          muted={focusedShareKey === "me"}
+                          playsInline
+                          ref={(el) => { if (el && el.srcObject !== focusedStream) el.srcObject = focusedStream; }}
                         />
                       )}
-                      {focusedShareKey === "me" ? (
-                        <>
-                          <Button type="button" variant="ghost" size="sm" onClick={toggleSelfScreenPause}>
-                            {screenPausedSelf ? "Reanudar" : "Pausar"}
-                          </Button>
-                          <Button type="button" variant="ghost" size="sm" onClick={() => { void replaceScreenSource(); }}>
-                            Cambiar pantalla
-                          </Button>
-                          <select
-                            className="voice-stage__quality"
-                            value={screenQuality}
-                            aria-label="Calidad de la transmisión"
-                            title="Calidad de la transmisión"
-                            onChange={(e) => { void applyScreenQuality(e.target.value); }}
-                          >
-                            <option value="480p15">480p · 15fps</option>
-                            <option value="720p30">720p · 30fps</option>
-                            <option value="1080p30">1080p · 30fps</option>
-                            <option value="1080p60">1080p · 60fps</option>
-                          </select>
-                        </>
-                      ) : focusedShareKey ? (
-                        pausedShares[focusedShareKey] ? (
-                          <Button type="button" variant="ghost" size="sm" onClick={() => requestWatch(focusedShareKey)}>
-                            Reanudar
-                          </Button>
-                        ) : (
-                          <Button type="button" variant="ghost" size="sm" onClick={() => pauseWatchForMe(focusedShareKey)}>
-                            Pausar para mí
-                          </Button>
-                        )
-                      ) : null}
-                      <button
-                        type="button" className="icon-btn" title="Pantalla completa" aria-label="Ver en pantalla completa"
-                        onClick={() => {
-                          const el = stageRef.current;
-                          if (!el) return;
-                          if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
-                          else void el.requestFullscreen().catch(() => undefined);
-                        }}
-                      >
-                        <MaximizeIcon />
-                      </button>
-                      <button
-                        type="button" className="icon-btn" title="Dejar de mirar" aria-label="Dejar de mirar"
-                        onClick={() => {
-                          if (focusedShareKey && focusedShareKey !== "me") leaveWatch(focusedShareKey);
-                          else setWatchingKey(null);
-                        }}
-                      >
-                        <XIcon />
-                      </button>
-                    </div>
-                  </div>
-                )}
-                {(screenStream && focusedShareKey !== "me") || visibleRemoteShares.length > 0 ? (
-                  <div className="voice-videos" aria-label="Pantallas compartidas">
-                    {screenStream && focusedShareKey !== "me" && (
-                      <div className={`voice-video-tile${speaking["me"] ? " voice-video-tile--speaking" : ""}`}>
-                        <button
-                          type="button" className="voice-video-tile__main" title="Ver en grande"
-                          onClick={() => setWatchingKey("me")}
-                        >
-                          <video
-                            autoPlay muted playsInline
-                            ref={(el) => { if (el && el.srcObject !== screenStream) el.srcObject = screenStream; }}
-                          />
-                          <span className="voice-video-tile__label">
-                            <Avatar name={user.display_name} size="sm" src={user.avatar_url ?? undefined} />
-                            <span style={user.name_color ? { color: user.name_color } : undefined}>Tu pantalla (vos)</span>
-                          </span>
-                        </button>
-                      </div>
-                    )}
-                    {visibleRemoteShares.map(([key, stream]) => {
-                      const owner = members.find((m) => m.id === Number(key.split(":")[0]));
-                      return (
-                        <div key={key} className={`voice-video-tile${(speaking[key] || !!speakingUsers[key]) ? " voice-video-tile--speaking" : ""}`}>
-                          <button
-                            type="button" className="voice-video-tile__main" title="Ver en grande"
-                            onClick={() => {
-                              if (!watchingShares[key]) requestWatch(key);
-                              else setWatchingKey(key);
-                            }}
-                          >
-                            <video
-                              autoPlay playsInline
-                              ref={(el) => { if (el && el.srcObject !== stream) el.srcObject = stream; }}
-                            />
-                            <span className="voice-video-tile__label">
-                              <Avatar name={owner?.display_name ?? nameOf(Number(key.split(":")[0]))} size="sm" src={owner?.avatar_url ?? undefined} />
-                              <span style={owner?.name_color ? { color: owner.name_color } : undefined}>
-                                {owner?.display_name ?? nameOf(Number(key.split(":")[0]))}
-                              </span>
-                            </span>
-                          </button>
-                          <button
-                            type="button" className="icon-btn voice-video-tile__hide" title="Dejar de mirar" aria-label={`Dejar de mirar la pantalla de ${nameOf(Number(key.split(":")[0]))}`}
-                            onClick={() => leaveWatch(key)}
-                          >
-                            <XIcon />
-                          </button>
-                          <button
-                            type="button" className="icon-btn voice-video-tile__vol"
-                            title={(screenVolumes[Number(key.split(":")[0])] ?? 1) === 0 ? `Escuchar la pantalla de ${nameOf(Number(key.split(":")[0]))}` : `Silenciar la pantalla de ${nameOf(Number(key.split(":")[0]))}`}
-                            aria-label={(screenVolumes[Number(key.split(":")[0])] ?? 1) === 0 ? `Escuchar la pantalla de ${nameOf(Number(key.split(":")[0]))}` : `Silenciar la pantalla de ${nameOf(Number(key.split(":")[0]))}`}
-                            onClick={() => {
-                              const uid = Number(key.split(":")[0]);
-                              setScreenVolumes((prev) => ({ ...prev, [uid]: (prev[uid] ?? 1) === 0 ? 1 : 0 }));
-                            }}
-                          >
-                            <SpeakerIcon off={(screenVolumes[Number(key.split(":")[0])] ?? 1) === 0} />
+                      <span className="voice-stage__live">
+                        <span className="voice-live-dot" aria-hidden="true" />
+                        {focusedShareKey === "me"
+                          ? `En vivo · ${SCREEN_QUALITY_LABEL[screenQuality] ?? screenQuality}${screenPausedSelf ? " · pausada" : ""}`
+                          : "En vivo"}
+                      </span>
+                      {focusedShareKey !== "me" && pausedShares[focusedShareKey] && (
+                        <div className="voice-stage__paused">
+                          <PauseIcon />
+                          <p className="voice-stage__paused-title">Pausado para vos</p>
+                          <p className="voice-stage__paused-text">Mientras está en pausa no se descarga el video; la voz sigue igual.</p>
+                          <button type="button" className="voice-btn voice-btn--go" onClick={() => requestWatch(focusedShareKey)}>
+                            <PlayIcon /> Reanudar
                           </button>
                         </div>
+                      )}
+                      <div className="voice-stage__bar">
+                        <span className={`avatar-wrap${(speaking[focusedShareKey === "me" ? "me" : focusedShareKey] || !!speakingUsers[focusedShareKey]) ? " avatar-wrap--speaking" : ""}`}>
+                          <Avatar name={focusedShareKey === "me" ? user.display_name : focusedName} size="sm" src={focusedAvatar ?? undefined} />
+                        </span>
+                        <strong className="voice-stage__who" style={focusedColor ? { color: focusedColor } : undefined}>{focusedName}</strong>
+                        <span className="voice-stage__spacer" />
+                        {focusedShareKey === "me" ? (
+                          <>
+                            <button type="button" className="voice-btn" aria-pressed={screenPausedSelf} onClick={toggleSelfScreenPause}>
+                              {screenPausedSelf ? <PlayIcon /> : <PauseIcon />} {screenPausedSelf ? "Reanudar" : "Pausar"}
+                            </button>
+                            <button type="button" className="voice-btn" onClick={() => { void replaceScreenSource(); }}>
+                              <MonitorIcon /> Cambiar pantalla
+                            </button>
+                            <select
+                              className="voice-stage__quality"
+                              value={screenQuality}
+                              aria-label="Calidad de la transmisión"
+                              title="Calidad de la transmisión"
+                              onChange={(e) => { void applyScreenQuality(e.target.value); }}
+                            >
+                              {Object.entries(SCREEN_QUALITY_LABEL).map(([value, label]) => (
+                                <option key={value} value={value}>{label}</option>
+                              ))}
+                            </select>
+                          </>
+                        ) : (
+                          <>
+                            {pausedShares[focusedShareKey] ? (
+                              <button type="button" className="voice-btn" onClick={() => requestWatch(focusedShareKey)}>
+                                <PlayIcon /> Reanudar
+                              </button>
+                            ) : (
+                              <button type="button" className="voice-btn" onClick={() => pauseWatchForMe(focusedShareKey)}>
+                                <PauseIcon /> Pausar para mí
+                              </button>
+                            )}
+                            <label className="voice-stage__volume">
+                              Volumen
+                              <input
+                                type="range"
+                                min={0} max={100} step={1}
+                                value={Math.round((screenVolumes[Number(focusedShareKey.split(":")[0])] ?? 1) * 100)}
+                                onChange={(e) => {
+                                  const uid = Number(focusedShareKey.split(":")[0]);
+                                  setScreenVolumes((prev) => ({ ...prev, [uid]: parseFloat(e.target.value) / 100 }));
+                                }}
+                              />
+                            </label>
+                          </>
+                        )}
+                        <button
+                          type="button" className="voice-btn voice-btn--square" title="Pantalla completa" aria-label="Ver en pantalla completa"
+                          onClick={() => {
+                            const el = stageRef.current;
+                            if (!el) return;
+                            if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+                            else void el.requestFullscreen().catch(() => undefined);
+                          }}
+                        >
+                          <MaximizeIcon />
+                        </button>
+                        <button
+                          type="button" className="voice-btn voice-btn--leave"
+                          onClick={() => {
+                            if (focusedShareKey !== "me") leaveWatch(focusedShareKey);
+                            else setWatchingKey(null);
+                          }}
+                        >
+                          <XIcon /> {focusedShareKey === "me" ? "Cerrar vista" : "Dejar de mirar"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {(screenStream && focusedShareKey !== "me") || visibleRemoteShares.length > 0 ? (
+                    <div className="voice-videos" aria-label="Pantallas compartidas">
+                      {screenStream && focusedShareKey !== "me" && (
+                        <div className={`voice-video-tile${speaking["me"] ? " voice-video-tile--speaking" : ""}`}>
+                          <button
+                            type="button" className="voice-video-tile__main" title="Ver en grande"
+                            onClick={() => setWatchingKey("me")}
+                          >
+                            <video
+                              autoPlay muted playsInline
+                              ref={(el) => { if (el && el.srcObject !== screenStream) el.srcObject = screenStream; }}
+                            />
+                            <span className="voice-video-tile__label">
+                              <Avatar name={user.display_name} size="sm" src={user.avatar_url ?? undefined} />
+                              <span style={user.name_color ? { color: user.name_color } : undefined}>Tu pantalla (vos)</span>
+                            </span>
+                          </button>
+                        </div>
+                      )}
+                      {visibleRemoteShares.map(([key, stream]) => {
+                        const owner = members.find((m) => m.id === Number(key.split(":")[0]));
+                        return (
+                          <div key={key} className={`voice-video-tile${(speaking[key] || !!speakingUsers[key]) ? " voice-video-tile--speaking" : ""}`}>
+                            <button
+                              type="button" className="voice-video-tile__main" title="Ver en grande"
+                              onClick={() => {
+                                if (!watchingShares[key]) requestWatch(key);
+                                else setWatchingKey(key);
+                              }}
+                            >
+                              <video
+                                autoPlay playsInline
+                                ref={(el) => { if (el && el.srcObject !== stream) el.srcObject = stream; }}
+                              />
+                              <span className="voice-video-tile__label">
+                                <Avatar name={owner?.display_name ?? nameOf(Number(key.split(":")[0]))} size="sm" src={owner?.avatar_url ?? undefined} />
+                                <span style={owner?.name_color ? { color: owner.name_color } : undefined}>
+                                  {owner?.display_name ?? nameOf(Number(key.split(":")[0]))}
+                                </span>
+                              </span>
+                            </button>
+                            <button
+                              type="button" className="icon-btn voice-video-tile__hide" title="Dejar de mirar" aria-label={`Dejar de mirar la pantalla de ${nameOf(Number(key.split(":")[0]))}`}
+                              onClick={() => leaveWatch(key)}
+                            >
+                              <XIcon />
+                            </button>
+                            <button
+                              type="button" className="icon-btn voice-video-tile__vol"
+                              title={(screenVolumes[Number(key.split(":")[0])] ?? 1) === 0 ? `Escuchar la pantalla de ${nameOf(Number(key.split(":")[0]))}` : `Silenciar la pantalla de ${nameOf(Number(key.split(":")[0]))}`}
+                              aria-label={(screenVolumes[Number(key.split(":")[0])] ?? 1) === 0 ? `Escuchar la pantalla de ${nameOf(Number(key.split(":")[0]))}` : `Silenciar la pantalla de ${nameOf(Number(key.split(":")[0]))}`}
+                              onClick={() => {
+                                const uid = Number(key.split(":")[0]);
+                                setScreenVolumes((prev) => ({ ...prev, [uid]: (prev[uid] ?? 1) === 0 ? 1 : 0 }));
+                              }}
+                            >
+                              <SpeakerIcon off={(screenVolumes[Number(key.split(":")[0])] ?? 1) === 0} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </div>
+              )}
+
+              {roomUsers.length === 0 ? (
+                <p className="voice-room__empty">Todavía no hay nadie en la sala.</p>
+              ) : (
+                <div className="voice-room__people">
+                  <ul className="voice-cards" style={{ "--cols": roomCols } as CSSProperties}>
+                    {roomUsers.map((v) => {
+                      const member = members.find((m) => m.id === v.user_id);
+                      const isMe = v.client_id === myClientIdRef.current;
+                      const key = peerKey(v.user_id, v.client_id);
+                      const name = member?.display_name ?? member?.username ?? `Usuario ${v.user_id}`;
+                      const isSpeaking = speaking[isMe ? "me" : key] || !!speakingUsers[key];
+                      // Solo si yo también estoy en este canal tengo conexión con el otro.
+                      const link = !isMe && joinedVoiceId === currentChannel.id && v.user_id !== user.id
+                        ? peerStatus[key] ?? "new"
+                        : null;
+                      const linkBad = link === "failed" || link === "disconnected";
+                      const linkLabel = linkBad ? "sin conexión" : link === "new" || link === "connecting" ? "conectando…" : null;
+                      const peerMuted = !!mutedPeers[key];
+                      const isNoisy = !isSpeaking && (isMe ? ownLevel === "soft" : speakingLevel[key] === "soft");
+                      const isSharing = !!(shareAvail[key] || remoteVideos[key]);
+                      const theirDeaf = isMe ? deafened : !!peerSelf[v.client_id]?.deafened;
+                      const micOff = isMe ? muted || deafened || forcedMute : peerMuted || theirDeaf || !!peerSelf[v.client_id]?.muted;
+                      const offLabel = theirDeaf ? "Ensordecido" : "Micrófono apagado";
+                      const mutedForMe = !isMe && (userVolumes[v.user_id] ?? 1) === 0;
+                      const yelling = isMe ? yellActive : !!yellUsers[key];
+                      const roleLabel = member?.role === "owner" ? ROLE_LABEL.owner
+                        : member?.role === "admin" ? member.role_name ?? ROLE_LABEL.admin
+                        : null;
+                      return (
+                        <li
+                          key={v.client_id}
+                          className={`voice-card${isSpeaking ? " voice-card--speaking" : ""}${isNoisy ? " voice-card--noisy" : ""}`}
+                          onContextMenu={(e) => openCtxMenu(e, {
+                            id: v.user_id,
+                            username: member?.username ?? "",
+                            display_name: member?.display_name ?? `Usuario ${v.user_id}`,
+                            avatar_url: member?.avatar_url,
+                            name_color: member?.name_color,
+                          })}
+                        >
+                          {(isSharing || isNoisy || yelling) && (
+                            <span className="voice-card__flags">
+                              {isSharing && (
+                                <span className="voice-card__live">
+                                  <span className="voice-live-dot" aria-hidden="true" />
+                                  {isMe ? (screenPausedSelf ? "Tu pantalla · pausada" : "En vivo · tu pantalla") : "En vivo · comparte pantalla"}
+                                </span>
+                              )}
+                              {isNoisy && <span className="voice-card__noise"><NoiseIcon /> Ruido de fondo</span>}
+                              {yelling && <span className="voice-card__yell">Yell</span>}
+                            </span>
+                          )}
+                          {!isMe && canKick && member && !(currentServer?.role === "admin" && member.role === "owner") && (
+                            <span className="voice-card__admin">
+                              {!(currentServer?.role === "admin" && member.role === "admin") && (
+                                <button
+                                  type="button"
+                                  className={`icon-btn${peerMuted ? " icon-btn--danger" : ""}`}
+                                  title={peerMuted ? `Reactivar el micrófono a ${member.display_name}` : `Silenciar a ${member.display_name}`}
+                                  aria-label={peerMuted ? `Reactivar el micrófono a ${member.display_name}` : `Silenciar a ${member.display_name}`}
+                                  onClick={() => { void toggleUserMute(v.user_id, !peerMuted); }}
+                                >
+                                  <MicLineIcon off={peerMuted} />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                title={`Mover a ${member.display_name} a otro canal`}
+                                aria-label={`Mover a ${member.display_name} a otro canal`}
+                                onClick={() => openMoveModal(v)}
+                              >
+                                <ArrowRightIcon />
+                              </button>
+                            </span>
+                          )}
+                          <span className="voice-card__avatar">
+                            <Avatar name={member?.display_name ?? `Usuario ${v.user_id}`} size="lg" src={member?.avatar_url ?? undefined} />
+                            {micOff && (
+                              <span className="voice-card__off" role="img" aria-label={offLabel}>
+                                {theirDeaf ? <HeadphonesIcon off /> : <MicLineIcon off />}
+                              </span>
+                            )}
+                          </span>
+                          <p className="voice-card__name">
+                            <span style={member?.name_color ? { color: member.name_color } : undefined}>{name}</span>
+                            {isMe && <span className="voice-card__you"> (vos)</span>}
+                            {roleLabel && <span className="voice-card__role">{roleLabel}</span>}
+                          </p>
+                          {micOff ? (
+                            <p className="voice-card__sub">{offLabel}</p>
+                          ) : (
+                            <span className={`voice-card__meter${isNoisy ? " voice-card__meter--noise" : ""}`} aria-hidden="true">
+                              <span style={{ width: isSpeaking ? "72%" : isNoisy ? "28%" : "6%" }} />
+                            </span>
+                          )}
+                          {linkLabel && (
+                            <p className={`voice-card__link voice-card__link--${linkBad ? "bad" : "pending"}`}>{linkLabel}</p>
+                          )}
+                          {isNoisy && !isMe && !mutedForMe && <p className="voice-card__sub">Sonido constante que no parece voz</p>}
+                          {mutedForMe && <p className="voice-card__sub">Silenciado para vos</p>}
+                          {(isNoisy || mutedForMe) && !isMe && (
+                            <button type="button" className="voice-btn voice-card__mute-me" aria-pressed={mutedForMe} onClick={() => toggleMuteForMe(v.user_id)}>
+                              <SpeakerXIcon /> {mutedForMe ? "Escuchar de nuevo" : "Silenciar para mí"}
+                            </button>
+                          )}
+                          {!isMe && isSharing && (
+                            watchingShares[key] ? (
+                              <span className="voice-card__row">
+                                <button type="button" className="voice-btn" onClick={() => setWatchingKey(key)}>
+                                  <EyeIcon /> Mirando
+                                </button>
+                                <button
+                                  type="button" className="voice-btn voice-btn--square"
+                                  title="Dejar de mirar" aria-label={`Dejar de mirar la pantalla de ${name}`}
+                                  onClick={() => leaveWatch(key)}
+                                >
+                                  <XIcon />
+                                </button>
+                              </span>
+                            ) : pausedShares[key] ? (
+                              <button type="button" className="voice-btn voice-btn--go" onClick={() => requestWatch(key)}>
+                                <PlayIcon /> Reanudar transmisión
+                              </button>
+                            ) : (
+                              <button
+                                type="button" className="voice-btn voice-btn--go"
+                                aria-label={`Ver la transmisión de ${name}`}
+                                onClick={() => requestWatch(key)}
+                              >
+                                <EyeIcon /> Ver transmisión
+                              </button>
+                            )
+                          )}
+                        </li>
                       );
                     })}
-                  </div>
-                ) : null}
+                  </ul>
+                  {stageOn && <p className="voice-room__tip">Si no mirás, no se descarga el video: solo llega la voz.</p>}
+                </div>
+              )}
+            </section>
+
+            <footer className="voice-dock" aria-label="Controles de voz">
+              <div className="voice-dock__status">
+                <p className={`voice-dock__state${joinedVoiceId === null ? " voice-dock__state--off" : ""}`}>
+                  {joinedVoiceId === null ? "Sin conectar" : "Voz conectada"}
+                </p>
+                <p className="voice-dock__where">
+                  {(channels.find((c) => c.id === joinedVoiceId) ?? currentChannel).name} / {currentServer?.name}
+                </p>
               </div>
-            )}
-
-            <div className="voice-lobby__actions">
-              {joinedVoiceId === currentChannel.id ? (
-                <>
-                  <Button type="button" variant={muted ? "danger" : "secondary"} disabled={deafened || forcedMute} onClick={toggleMute}>
-                    <MicIcon off={muted} /> {muted ? "Activar micrófono" : "Silenciar"}
-                  </Button>
-                  <Button type="button" variant={deafened ? "danger" : "secondary"} onClick={toggleDeafen}>
-                    <SpeakerIcon off={deafened} /> {deafened ? "Dejar de ensordecer" : "Ensordecer"}
-                  </Button>
-                  <Button
-                    type="button" variant={screenStream ? "danger" : "secondary"}
-                    onClick={() => { void toggleScreenShare(); }}
+              <div className="voice-dock__buttons">
+                {joinedVoiceId === currentChannel.id ? (
+                  <>
+                    <button
+                      type="button"
+                      className={`voice-dock__btn${muted || forcedMute ? " voice-dock__btn--off" : ""}`}
+                      aria-label="Silenciar micrófono"
+                      aria-pressed={muted || forcedMute}
+                      disabled={deafened || forcedMute}
+                      title={forcedMute ? "Un admin te silenció el micrófono" : muted ? "Activar el micrófono" : "Silenciar el micrófono"}
+                      onClick={toggleMute}
+                    >
+                      <MicLineIcon off={muted || deafened || forcedMute} />
+                      Micrófono
+                    </button>
+                    <button
+                      type="button"
+                      className={`voice-dock__btn${deafened ? " voice-dock__btn--off" : ""}`}
+                      aria-label="Ensordecer: apagar auriculares"
+                      aria-pressed={deafened}
+                      title={deafened ? "Volver a escuchar" : "Ensordecer: no escuchás a nadie y se apaga tu micrófono"}
+                      onClick={toggleDeafen}
+                    >
+                      <HeadphonesIcon off={deafened} />
+                      Auriculares
+                    </button>
+                    <button
+                      type="button"
+                      className={`voice-dock__btn${screenStream ? " voice-dock__btn--on" : ""}`}
+                      aria-pressed={!!screenStream}
+                      title={screenStream ? "Dejar de compartir la pantalla" : "Compartir una pestaña, ventana o pantalla"}
+                      onClick={() => { void toggleScreenShare(); }}
+                    >
+                      <MonitorIcon />
+                      {screenStream ? "Compartiendo" : "Compartir"}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="voice-dock__btn voice-dock__btn--on"
+                    disabled={joiningVoice}
+                    title={joinedVoiceId !== null ? "Salir de la otra sala y entrar a esta" : "Entrar a la sala de voz"}
+                    onClick={() => { void joinVoice(currentChannel); }}
                   >
-                    {screenStream ? "⏹️ Dejar de compartir" : "🖥️ Compartir pantalla"}
-                  </Button>
-                  <Button type="button" variant="danger" onClick={() => leaveVoice()}>
-                    Salir del canal
-                  </Button>
-                </>
-              ) : (
-                <Button type="button" loading={joiningVoice} onClick={() => { void joinVoice(currentChannel); }}>
-                  {joinedVoiceId !== null ? "Cambiarme a este canal" : "Unirme al canal de voz"}
-                </Button>
-              )}
-            </div>
-
-            <Button
-              type="button" variant="outline"
-              onClick={() => { setInviteTargetId(null); setModalError(null); setInviteOpen(true); }}
-            >
-              📨 Invitar a un usuario a este canal
-            </Button>
-
-            <p className="voice-lobby__note">
-              Audio peer-to-peer (WebRTC) entre los conectados. El navegador va a pedir permiso de micrófono.
-              Tip: doble click en el canal de la lista también te une directo.
-              Compartiendo una <strong>pestaña</strong>, su audio también se escucha; pantalla/ventana no traen audio del sistema.
-              {audioSettings.pttEnabled && (
-                <> Estás en modo <strong>pulsar para hablar</strong> ({audioSettings.pttKey || "sin tecla asignada"}): mantenela para que te escuchen.</>
-              )}
-            </p>
+                    <JoinIcon />
+                    {joiningVoice ? "Entrando…" : joinedVoiceId !== null ? "Cambiarme" : "Unirme"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="voice-dock__btn"
+                  title="Invitar a un usuario a este canal"
+                  onClick={() => { setInviteTargetId(null); setModalError(null); setInviteOpen(true); }}
+                >
+                  <UserPlusIcon />
+                  Invitar
+                </button>
+                {joinedVoiceId === currentChannel.id && (
+                  <button
+                    type="button"
+                    className="voice-dock__btn voice-dock__btn--leave"
+                    title="Salir del canal de voz"
+                    onClick={() => leaveVoice()}
+                  >
+                    <LeaveIcon />
+                    Salir
+                  </button>
+                )}
+              </div>
+              <div className="voice-dock__side">
+                <button
+                  type="button"
+                  className="voice-dock__audio"
+                  title="Micrófono, sensibilidad y ruido de fondo"
+                  onClick={() => { setAudioSettingsOpen(true); void refreshAudioDevices(); }}
+                >
+                  <SlidersIcon /> <span className="voice-dock__audio-text">Audio y ruido</span>
+                </button>
+              </div>
+            </footer>
           </div>
         ) : currentChannel ? (
           <>
