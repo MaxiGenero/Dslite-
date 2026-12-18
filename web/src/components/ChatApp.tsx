@@ -1,17 +1,23 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { Alert, Avatar, Badge, Button, Checkbox, Input, Modal, Select, type BadgeTone } from "@ds/components/index.ts";
 import {
   ApiError,
   api,
   getToken,
   websocketUrl,
+  type BanEntry,
   type Channel,
+  type DmMessage,
   type FriendEntry,
+  type Invite,
   type Member,
   type MemberRole,
   type Message,
+  type Role,
   type Server,
   type User,
+  type UserStatus,
+  type VoiceLocation,
 } from "../api";
 
 type WsStatus = "connecting" | "connected" | "disconnected";
@@ -22,7 +28,7 @@ interface VoiceUser {
   channel_id: number;
 }
 
-type SignalKind = "offer" | "answer" | "ice" | "yell-end";
+type SignalKind = "offer" | "answer" | "ice" | "yell-end" | "screen-watch" | "screen-avail";
 
 interface SignalData {
   from_user_id: number;
@@ -73,6 +79,7 @@ interface AudioSettings {
   echoCancellation: boolean;
   noiseSuppression: boolean;
   autoGainControl: boolean;
+  micSensitivity: number; // 0–1: sensibilidad de detección de voz/ruido propio
   voiceJoinSound: boolean; // tonito cuando alguien entra a un canal de voz
   voiceLeaveSound: boolean; // tonito cuando alguien sale de un canal de voz
   pttEnabled: boolean; // push-to-talk en vez de micrófono abierto
@@ -91,6 +98,7 @@ const DEFAULT_AUDIO: AudioSettings = {
   echoCancellation: true,
   noiseSuppression: true,
   autoGainControl: true,
+  micSensitivity: 0.5,
   voiceJoinSound: true,
   voiceLeaveSound: true,
   pttEnabled: false,
@@ -164,6 +172,34 @@ const NAME_COLORS = [
   { value: "#f8fafc", label: "Blanco" },
 ];
 
+// Bits de permiso (mismos valores que el servidor, src/db.js).
+const PERMS = {
+  SEND_MESSAGES: 1 << 0,
+  SPEAK: 1 << 1,
+  SHARE_SCREEN: 1 << 2,
+  MANAGE_CHANNELS: 1 << 3,
+  MANAGE_MESSAGES: 1 << 4,
+  PIN_MESSAGES: 1 << 5,
+  KICK_MEMBERS: 1 << 6,
+  BAN_MEMBERS: 1 << 7,
+  MANAGE_ROLES: 1 << 8,
+  MANAGE_SERVER: 1 << 9,
+} as const;
+const PERM_ALL = Object.values(PERMS).reduce((a, b) => a | b, 0);
+const PERM_DEFAULT_MEMBER = PERMS.SEND_MESSAGES | PERMS.SPEAK | PERMS.SHARE_SCREEN;
+const PERM_DEFS: { bit: number; label: string; hint: string }[] = [
+  { bit: PERMS.SEND_MESSAGES, label: "Enviar mensajes", hint: "Escribir en canales de texto" },
+  { bit: PERMS.SPEAK, label: "Hablar en voz", hint: "Unirse a canales de voz" },
+  { bit: PERMS.SHARE_SCREEN, label: "Compartir pantalla", hint: "Transmitir video en voz" },
+  { bit: PERMS.MANAGE_CHANNELS, label: "Gestionar canales", hint: "Crear, editar y borrar canales; modo lento" },
+  { bit: PERMS.MANAGE_MESSAGES, label: "Gestionar mensajes", hint: "Borrar mensajes de otros" },
+  { bit: PERMS.PIN_MESSAGES, label: "Fijar mensajes", hint: "Fijar mensajes en el canal" },
+  { bit: PERMS.KICK_MEMBERS, label: "Expulsar y mover", hint: "Echar miembros, moverlos de voz y silenciarlos forzado" },
+  { bit: PERMS.BAN_MEMBERS, label: "Banear", hint: "Banear y desbanear usuarios" },
+  { bit: PERMS.MANAGE_ROLES, label: "Gestionar roles", hint: "Crear roles, asignarlos e invitar miembros" },
+  { bit: PERMS.MANAGE_SERVER, label: "Gestionar servidor", hint: "Nombre, ícono y visibilidad del servidor" },
+];
+
 const ROLE_LABEL: Record<MemberRole, string> = { owner: "Propietario", admin: "Administrador", member: "Usuario" };
 const ROLE_TONE: Record<MemberRole, BadgeTone> = { owner: "brand", admin: "warning", member: "neutral" };
 
@@ -199,20 +235,96 @@ function SpeakerIcon({ off = false }: { off?: boolean }) {
   );
 }
 
+// Íconos de línea para controles y canales (reemplazan emojis sueltos).
+function LineIcon({ children }: { children: ReactNode }) {
+  return (
+    <svg className="state-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {children}
+    </svg>
+  );
+}
+
+function HashIcon() {
+  return <LineIcon><path d="M9.5 3 7.5 21M16.5 3l-2 18M4.5 8.5h16M3.5 15.5h16" /></LineIcon>;
+}
+
+function GearIcon() {
+  return (
+    <LineIcon>
+      <circle cx="12" cy="12" r="3.2" />
+      <path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1" />
+    </LineIcon>
+  );
+}
+
+function MonitorIcon() {
+  return <LineIcon><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></LineIcon>;
+}
+
+function MaximizeIcon() {
+  return <LineIcon><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5" /></LineIcon>;
+}
+
+function XIcon() {
+  return <LineIcon><path d="M6 6l12 12M18 6L6 18" /></LineIcon>;
+}
+
+function ArrowRightIcon() {
+  return <LineIcon><path d="M4 12h15M13 6l6 6-6 6" /></LineIcon>;
+}
+
+function SearchIcon() {
+  return <LineIcon><circle cx="11" cy="11" r="7" /><path d="m20 20-4.3-4.3" /></LineIcon>;
+}
+
+function PinIcon() {
+  return <LineIcon><path d="M12 17v4M9 3h6l1 6.5L19 12H5l3-2.5L9 3z" /></LineIcon>;
+}
+
+function ReplyIcon() {
+  return <LineIcon><path d="m9 17-5-5 5-5" /><path d="M4 12h9.5a6.5 6.5 0 0 1 6.5 6.5V20" /></LineIcon>;
+}
+
+function LockIcon() {
+  return <LineIcon><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></LineIcon>;
+}
+
+function StatusDot({ status }: { status?: UserStatus | string }) {
+  const s = status ?? "online";
+  return <span className={`status-dot status-dot--${s}`} aria-hidden="true" />;
+}
+
 function msgDate(raw: string): Date {
   // SQLite guarda "YYYY-MM-DD HH:MM:SS" en UTC: lo parseamos como tal.
   return new Date(raw.includes("T") ? raw : `${raw.replace(" ", "T")}Z`);
 }
 
+function formatClock(date: Date): string {
+  return date.toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+function dayDiff(date: Date): number {
+  const now = new Date();
+  const startOf = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  return Math.round((startOf(now) - startOf(date)) / 86400000);
+}
+
 function formatTime(raw: string): string {
   const date = msgDate(raw);
   if (Number.isNaN(date.getTime())) return raw;
-  return date.toLocaleString("es-AR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+  const time = formatClock(date);
+  const diff = dayDiff(date);
+  if (diff === 0) return `Hoy ${time}`;
+  if (diff === 1) return `Ayer ${time}`;
+  return `${date.toLocaleDateString("es-AR", { day: "2-digit", month: "short" })} ${time}`;
 }
 
 function formatDay(raw: string): string {
   const date = msgDate(raw);
   if (Number.isNaN(date.getTime())) return raw.slice(0, 10);
+  const diff = dayDiff(date);
+  if (diff === 0) return "Hoy";
+  if (diff === 1) return "Ayer";
   return date.toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "long" });
 }
 
@@ -290,6 +402,50 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(loadAudioSettings);
   const [audioSettingsOpen, setAudioSettingsOpen] = useState(false);
   const [hookStatus, setHookStatus] = useState("");
+  // Inicio / amigos / mensajes directos
+  const [homeOpen, setHomeOpen] = useState(false);
+  const [homeTab, setHomeTab] = useState<"online" | "all" | "pending" | "add">("online");
+  const [friendSearch, setFriendSearch] = useState("");
+  const [friendResults, setFriendResults] = useState<User[]>([]);
+  const [dmPeer, setDmPeer] = useState<User | null>(null);
+  const [dmMessages, setDmMessages] = useState<DmMessage[]>([]);
+  const [dmDraft, setDmDraft] = useState("");
+  const [dmReplyTo, setDmReplyTo] = useState<DmMessage | null>(null);
+  const [dmEditId, setDmEditId] = useState<number | null>(null);
+  const [dmEditDraft, setDmEditDraft] = useState("");
+  const [sendingDm, setSendingDm] = useState(false);
+  const [dmUnread, setDmUnread] = useState<Record<number, number>>({});
+  // Canal: respuesta, fijados, búsqueda
+  const [replyTo, setReplyTo] = useState<Message | null>(null);
+  const [pinnedOpen, setPinnedOpen] = useState(false);
+  const [pinnedMessages, setPinnedMessages] = useState<Message[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchResults, setSearchResults] = useState<Message[]>([]);
+  const [searchOpen, setSearchOpen] = useState(false);
+  // Servidor: roles, invitaciones, bans, canal privado/modo lento
+  const [serverRoles, setServerRoles] = useState<Role[]>([]);
+  const [bans, setBans] = useState<BanEntry[]>([]);
+  const [myInvites, setMyInvites] = useState<Invite[]>([]);
+  const [roleName, setRoleName] = useState("");
+  const [rolePerms, setRolePerms] = useState<number>(PERM_DEFAULT_MEMBER);
+  const [editingRoleId, setEditingRoleId] = useState<number | null>(null);
+  const [newChannelPrivate, setNewChannelPrivate] = useState(false);
+  const [newChannelSlowmode, setNewChannelSlowmode] = useState(0);
+  const [newChannelMembers, setNewChannelMembers] = useState<number[]>([]);
+  const [editChannelPrivate, setEditChannelPrivate] = useState(false);
+  const [editChannelSlowmode, setEditChannelSlowmode] = useState(0);
+  const [editChannelMembers, setEditChannelMembers] = useState<number[]>([]);
+  const [discoverInviteCode, setDiscoverInviteCode] = useState("");
+  const [inviteJoin, setInviteJoin] = useState<{ code: string; server: Server } | null>(null);
+  const [speakingLevel, setSpeakingLevel] = useState<Record<string, string>>({});
+  const [ownLevel, setOwnLevel] = useState("silent");
+  // Pantalla compartida selectiva
+  const [shareAvail, setShareAvail] = useState<Record<string, boolean>>({});
+  const [watchingShares, setWatchingShares] = useState<Record<string, boolean>>({});
+  const [pausedShares, setPausedShares] = useState<Record<string, boolean>>({});
+  const [screenPausedSelf, setScreenPausedSelf] = useState(false);
+  const [screenQuality, setScreenQuality] = useState("720p30");
+  const [showVoiceHelp, setShowVoiceHelp] = useState(false);
   const [audioDevices, setAudioDevices] = useState<{ mics: MediaDeviceInfo[]; outputs: MediaDeviceInfo[] }>({ mics: [], outputs: [] });
   const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
   const [remoteVideos, setRemoteVideos] = useState<Record<string, MediaStream>>({});
@@ -322,6 +478,8 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const [profileOpen, setProfileOpen] = useState(false);
   const [profileName, setProfileName] = useState("");
   const [profileColor, setProfileColor] = useState<string | null>(null);
+  const [profileStatus, setProfileStatus] = useState<UserStatus>("online");
+  const [profileStatusText, setProfileStatusText] = useState("");
   const [createServerPublic, setCreateServerPublic] = useState(false);
   const [renameServerPublic, setRenameServerPublic] = useState(false);
   const [discoverOpen, setDiscoverOpen] = useState(false);
@@ -364,6 +522,12 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   // Combos efectivamente registrados a nivel sistema: el handler local los
   // saltea para no duplicar; el resto (teclas sueltas) se atiende localmente.
   const globalCombosRef = useRef<Set<string>>(new Set());
+  const dmPeerRef = useRef<User | null>(null);
+  const dmScrollRef = useRef<HTMLDivElement | null>(null);
+  const screenWatchersRef = useRef<Map<number, boolean>>(new Map());
+  const ownLevelSentRef = useRef("silent");
+  const softSinceRef = useRef(0);
+  const lastNoiseToastRef = useRef(0);
   // Acción a ejecutar ante un atajo global: se actualiza en cada render para
   // que el listener (registrado una sola vez por cambio de teclas) siempre
   // llame a los toggles con el estado actual, sin re-registrar todo.
@@ -377,13 +541,29 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const serverIconInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => { selectedServerIdRef.current = selectedServerId; }, [selectedServerId]);
+  useEffect(() => { dmPeerRef.current = dmPeer; }, [dmPeer]);
+  useEffect(() => {
+    const el = dmScrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [dmMessages, dmPeer]);
   useEffect(() => { selectedChannelIdRef.current = selectedChannelId; }, [selectedChannelId]);
   useEffect(() => { voiceUsersRef.current = voiceUsers; }, [voiceUsers]);
 
   const currentServer = servers.find((s) => s.id === selectedServerId) ?? null;
   const currentChannel = channels.find((c) => c.id === selectedChannelId) ?? null;
-  const canManage = currentServer?.role === "owner" || currentServer?.role === "admin";
   const selfMember = members.find((m) => m.id === user.id);
+  const myPerms =
+    currentServer?.role === "owner" || currentServer?.role === "admin"
+      ? PERM_ALL
+      : (selfMember?.permissions ?? currentServer?.permissions ?? (currentServer ? PERM_DEFAULT_MEMBER : 0));
+  const hasMyPerm = (bit: number) => (myPerms & bit) !== 0;
+  const canManage = hasMyPerm(PERMS.MANAGE_SERVER);
+  const canManageChannels = hasMyPerm(PERMS.MANAGE_CHANNELS);
+  const canManageRoles = hasMyPerm(PERMS.MANAGE_ROLES);
+  const canKick = hasMyPerm(PERMS.KICK_MEMBERS);
+  const canBan = hasMyPerm(PERMS.BAN_MEMBERS);
+  const canPin = hasMyPerm(PERMS.PIN_MESSAGES);
+  const canManageMessages = hasMyPerm(PERMS.MANAGE_MESSAGES);
   const canYell = currentServer?.role === "owner" || currentServer?.role === "admin" || !!selfMember?.can_yell;
 
   const typingHere = typingUsers.filter((u) => u.channel_id === selectedChannelId);
@@ -393,7 +573,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     : 0;
   const focusedShareKey =
     watchingKey === "me" && screenStream ? "me"
-    : watchingKey && remoteVideos[watchingKey] && !hiddenShares[watchingKey] ? watchingKey
+    : watchingKey && remoteVideos[watchingKey] && (watchingShares[watchingKey] || pausedShares[watchingKey]) && !hiddenShares[watchingKey] ? watchingKey
     : null;
   const focusedStream = focusedShareKey === "me" ? screenStream : focusedShareKey ? remoteVideos[focusedShareKey] : null;
   const focusedMember = focusedShareKey && focusedShareKey !== "me"
@@ -404,8 +584,10 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     : focusedMember?.display_name ?? (focusedShareKey ? nameOf(Number(focusedShareKey.split(":")[0])) : "");
   const focusedAvatar = focusedShareKey === "me" ? user.avatar_url : focusedMember?.avatar_url;
   const focusedColor = focusedShareKey === "me" ? user.name_color : focusedMember?.name_color;
-  const visibleRemoteShares = Object.entries(remoteVideos).filter(([k]) => k !== focusedShareKey && !hiddenShares[k]);
-  const anyShares = !!screenStream || Object.keys(remoteVideos).some((k) => !hiddenShares[k]);
+  const visibleRemoteShares = Object.entries(remoteVideos).filter(
+    ([k]) => k !== focusedShareKey && watchingShares[k] && !hiddenShares[k],
+  );
+  const anyShares = !!screenStream || Object.keys(remoteVideos).some((k) => watchingShares[k]);
   const canPickOutput = typeof HTMLAudioElement !== "undefined" && "setSinkId" in HTMLAudioElement.prototype;
 
   const handleError = useCallback((err: unknown) => {
@@ -814,7 +996,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     const stream = voiceMicChainRef.current?.stream ?? localStreamRef.current;
     if (stream && opts?.sendMic !== false) stream.getTracks().forEach((track) => pc.addTrack(track, stream));
     else if (initiator) pc.addTransceiver("audio", { direction: "recvonly" }); // igual quiero escuchar
-    attachScreenTracks(pc);
+    if (screenWatchersRef.current.get(clientId)) attachScreenTracks(pc);
     // Agregar pistas dispara onnegotiationneeded: quien recién entró (initiator)
     // ofrece; el otro lado crea la conexión al recibir esa oferta.
     return pc;
@@ -825,6 +1007,34 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     const key = peerKey(d.from_user_id, d.from_client_id);
     if (d.kind === "yell-end") {
       closePeer(key);
+      return;
+    }
+    if (d.kind === "screen-watch") {
+      // Alguien quiere (o deja de querer) ver mi pantalla: le mando (o le
+      // corto) el video solo a ese par.
+      const watching = !!(d.payload as { watching?: boolean } | null)?.watching;
+      screenWatchersRef.current.set(d.from_client_id, watching);
+      const pc = peersRef.current.get(key);
+      if (pc) applyScreenToPeer(pc, watching);
+      return;
+    }
+    if (d.kind === "screen-avail") {
+      const available = (d.payload as { available?: boolean } | null)?.available !== false;
+      setShareAvail((prev) => ({ ...prev, [key]: available }));
+      if (!available) {
+        setWatchingShares((prev) => {
+          if (!prev[key]) return prev;
+          const n = { ...prev };
+          delete n[key];
+          return n;
+        });
+        setPausedShares((prev) => {
+          if (!prev[key]) return prev;
+          const n = { ...prev };
+          delete n[key];
+          return n;
+        });
+      }
       return;
     }
     try {
@@ -1290,15 +1500,48 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     });
   }
 
-  // ── Compartir pantalla en el canal de voz ────────────────────────────────────
+  // ── Compartir pantalla en el canal de voz (selectiva) ──────────────────────
   function attachScreenTracks(pc: RTCPeerConnection) {
     const st = screenStreamRef.current;
     if (st) st.getTracks().forEach((track) => pc.addTrack(track, st));
   }
 
+  // Manda (o corta) mi video SOLO hacia el par que lo pidió mirar.
+  function applyScreenToPeer(pc: RTCPeerConnection, watching: boolean) {
+    const st = screenStreamRef.current;
+    if (!st) return;
+    const screenTracks = st.getTracks();
+    if (watching) {
+      const sending = new Set(pc.getSenders().map((s) => s.track).filter(Boolean));
+      screenTracks.forEach((t) => {
+        if (!sending.has(t)) pc.addTrack(t, st);
+      });
+    } else {
+      pc.getSenders()
+        .filter((s) => s.track && screenTracks.includes(s.track))
+        .forEach((s) => pc.removeTrack(s));
+    }
+  }
+
+  function announceScreenAvailable(available: boolean) {
+    peersRef.current.forEach((_pc, key) => {
+      const clientId = Number(key.split(":")[1]);
+      if (clientId) sendSignal(clientId, "screen-avail", { available });
+    });
+  }
+
+  function screenConstraints(quality: string) {
+    const m = quality.match(/^(\d+)p(\d+)$/);
+    const res = m?.[1] === "480" ? [854, 480] : m?.[1] === "1080" ? [1920, 1080] : [1280, 720];
+    const fps = m ? parseInt(m[2], 10) || 30 : 30;
+    return { width: { ideal: res[0] }, height: { ideal: res[1] }, frameRate: { ideal: fps } };
+  }
+
   function stopScreenShare() {
     const st = screenStreamRef.current;
     if (!st) return;
+    announceScreenAvailable(false);
+    screenWatchersRef.current.clear();
     peersRef.current.forEach((pc) => {
       pc.getSenders()
         .filter((s) => s.track && st.getTracks().includes(s.track))
@@ -1310,6 +1553,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     });
     screenStreamRef.current = null;
     setScreenStream(null);
+    setScreenPausedSelf(false);
     setWatchingKey((prev) => (prev === "me" ? null : prev));
   }
 
@@ -1319,17 +1563,121 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       return;
     }
     if (!joinedVoiceRef.current) return;
+    if (!hasMyPerm(PERMS.SHARE_SCREEN)) {
+      pushToast({ title: "Compartir pantalla", text: "Tu rol no tiene permiso para compartir pantalla en este servidor." });
+      return;
+    }
     try {
-      const display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+      const display = await navigator.mediaDevices.getDisplayMedia({ video: screenConstraints(screenQuality), audio: true });
+      screenStreamRef.current = display;
+      setScreenStream(display);
+      setScreenPausedSelf(false);
+      display.getVideoTracks().forEach((track) => {
+        track.onended = () => stopScreenShare();
+      });
+      // Al video no lo mando a nadie todavía: cada uno lo pide con
+      // "Ver transmisión" y recién ahí se activa la pista hacia ese par.
+      announceScreenAvailable(true);
+    } catch {
+      pushToast({ title: "Compartir pantalla", text: "No se pudo compartir la pantalla (permiso denegado o no soportado por este navegador)." });
+    }
+  }
+
+  async function replaceScreenSource() {
+    const old = screenStreamRef.current;
+    if (!old) return;
+    try {
+      const display = await navigator.mediaDevices.getDisplayMedia({ video: screenConstraints(screenQuality), audio: true });
+      old.getTracks().forEach((t) => {
+        t.onended = null;
+      });
+      peersRef.current.forEach((pc) => {
+        pc.getSenders()
+          .filter((s) => s.track && old.getTracks().includes(s.track))
+          .forEach((s) => {
+            const replacement = display.getTracks().find((t) => t.kind === s.track?.kind);
+            if (replacement) {
+              void s.replaceTrack(replacement).catch(() => undefined);
+            } else {
+              pc.removeTrack(s);
+            }
+          });
+      });
+      old.getTracks().forEach((t) => t.stop());
       screenStreamRef.current = display;
       setScreenStream(display);
       display.getVideoTracks().forEach((track) => {
         track.onended = () => stopScreenShare();
       });
-      peersRef.current.forEach((pc) => attachScreenTracks(pc));
+      pushToast({ title: "Pantalla", text: "Cambiaste qué estás compartiendo.", durationMs: 5000 });
     } catch {
-      pushToast({ title: "Compartir pantalla", text: "No se pudo compartir la pantalla (permiso denegado o no soportado por este navegador)." });
+      pushToast({ title: "Compartir pantalla", text: "No se pudo cambiar la fuente compartida." });
     }
+  }
+
+  function toggleSelfScreenPause() {
+    const st = screenStreamRef.current;
+    if (!st) return;
+    const next = !screenPausedSelf;
+    st.getTracks().forEach((t) => {
+      t.enabled = !next;
+    });
+    setScreenPausedSelf(next);
+  }
+
+  async function applyScreenQuality(q: string) {
+    setScreenQuality(q);
+    const st = screenStreamRef.current;
+    if (!st) return;
+    try {
+      await Promise.all(st.getVideoTracks().map((t) => t.applyConstraints(screenConstraints(q))));
+    } catch {
+      pushToast({ title: "Calidad", text: "No se pudo aplicar esa calidad a la transmisión actual." });
+    }
+  }
+
+  function requestWatch(key: string) {
+    const clientId = Number(key.split(":")[1]);
+    if (clientId) sendSignal(clientId, "screen-watch", { watching: true });
+    setWatchingShares((prev) => ({ ...prev, [key]: true }));
+    setPausedShares((prev) => {
+      if (!prev[key]) return prev;
+      const n = { ...prev };
+      delete n[key];
+      return n;
+    });
+    setHiddenShares((prev) => ({ ...prev, [key]: false }));
+    setWatchingKey(key);
+  }
+
+  function pauseWatchForMe(key: string) {
+    const clientId = Number(key.split(":")[1]);
+    if (clientId) sendSignal(clientId, "screen-watch", { watching: false });
+    setWatchingShares((prev) => {
+      const n = { ...prev };
+      delete n[key];
+      return n;
+    });
+    setPausedShares((prev) => ({ ...prev, [key]: true }));
+    // El escenario queda abierto mostrando el overlay "Pausado para vos".
+  }
+
+  function leaveWatch(key: string) {
+    const clientId = Number(key.split(":")[1]);
+    if (clientId) sendSignal(clientId, "screen-watch", { watching: false });
+    setWatchingShares((prev) => {
+      if (!prev[key]) return prev;
+      const n = { ...prev };
+      delete n[key];
+      return n;
+    });
+    setPausedShares((prev) => {
+      if (!prev[key]) return prev;
+      const n = { ...prev };
+      delete n[key];
+      return n;
+    });
+    setWatchingKey((prev) => (prev === key ? null : prev));
   }
 
   // Aplica el estado del micrófono (voz y llamada directa) en un solo lugar:
@@ -1548,7 +1896,13 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       const ctx = audioCtxRef.current;
       if (ctx?.state === "suspended") void ctx.resume().catch(() => undefined);
       const now = Date.now();
+      // Sensibilidad: más alta = umbral más bajo (detecta voz suave y
+      // también más ruido). Nivel "soft" = ruido bajo que no llega a voz.
+      const sens = audioSettings.micSensitivity ?? 0.5;
+      const loudThresh = 0.1 - sens * 0.082;
+      const noiseThresh = loudThresh * 0.4;
       const next: Record<string, boolean> = {};
+      let ownLevelNow = "silent";
       analysersRef.current.forEach((analyser, key) => {
         const data = new Uint8Array(analyser.frequencyBinCount);
         analyser.getByteTimeDomainData(data);
@@ -1557,28 +1911,50 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           const v = (data[i] - 128) / 128;
           sum += v * v;
         }
-        if (Math.sqrt(sum / data.length) > 0.018) lastSpokeRef.current.set(key, now);
+        const rms = Math.sqrt(sum / data.length);
+        if (rms > loudThresh) lastSpokeRef.current.set(key, now);
         // Sostén de 350 ms: el anillo no parpadea entre sílabas.
         next[key] = now - (lastSpokeRef.current.get(key) ?? 0) < 350;
+        if (key === "me" || key === "me-dm") {
+          const lvl = rms >= loudThresh ? "loud" : rms >= noiseThresh ? "soft" : "silent";
+          if (lvl === "loud" || ownLevelNow === "silent") ownLevelNow = lvl;
+          else if (lvl === "soft" && ownLevelNow !== "loud") ownLevelNow = "soft";
+        }
       });
       setSpeaking((prev) => {
         const keys = Object.keys(next);
         const same = keys.length === Object.keys(prev).length && keys.every((k) => prev[k] === next[k]);
         return same ? prev : next;
       });
-      // Avisar a todo el servidor cuando empiezo/termino de hablar: así el
-      // anillo se ve igual para todos, sin depender del analizador local.
-      const ownNow = !!next["me"];
-      if (ownNow !== ownSpeakingSentRef.current) {
+      // Avisar al servidor mi nivel (voz / ruido / silencio) cuando cambia:
+      // el anillo y la etiqueta "ruido" se ven igual para todos.
+      const ownNow = ownLevelNow !== "silent";
+      if (ownLevelNow !== ownLevelSentRef.current || ownNow !== ownSpeakingSentRef.current) {
+        ownLevelSentRef.current = ownLevelNow;
         ownSpeakingSentRef.current = ownNow;
+        setOwnLevel(ownLevelNow);
         const joined = joinedVoiceRef.current;
         if (joined) {
-          sendWs("SPEAKING", { server_id: joined.serverId, channel_id: joined.channelId, speaking: ownNow });
+          sendWs("SPEAKING", { server_id: joined.serverId, channel_id: joined.channelId, speaking: ownNow, level: ownLevelNow });
         }
+      }
+      // Ruido constante propio sin llegar a voz: avisar (máx. 1/min).
+      if (ownLevelNow === "soft") {
+        if (!softSinceRef.current) softSinceRef.current = now;
+        else if (now - softSinceRef.current > 4000 && now - lastNoiseToastRef.current > 60000) {
+          lastNoiseToastRef.current = now;
+          pushToast({
+            title: "Ruido de fondo",
+            text: "Tu micrófono está mandando ruido constante. Bajá la sensibilidad en Configuración → Sonido o alejalo de la fuente de ruido.",
+            durationMs: 10000,
+          });
+        }
+      } else {
+        softSinceRef.current = 0;
       }
     }, 160);
     return () => clearInterval(id);
-  }, [joinedVoiceId, dmCall?.callId]);
+  }, [joinedVoiceId, dmCall?.callId, audioSettings.micSensitivity]);
 
   // Sin respuesta después de 30 s: corto la llamada que esté sonando.
   useEffect(() => {
@@ -1620,6 +1996,22 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
 
   useEffect(() => {
     loadFriends();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (selectedServerId) void loadServerExtras(selectedServerId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedServerId]);
+
+  // Link de invitación (?invite=CÓDIGO): mostrar el servidor para confirmar.
+  useEffect(() => {
+    const code = new URLSearchParams(window.location.search).get("invite");
+    if (!code) return;
+    api
+      .inviteInfo(code)
+      .then((info) => setInviteJoin({ code, server: info.server }))
+      .catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1752,6 +2144,18 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             upsertMessage(m);
             if (m.channel_id !== selectedChannelIdRef.current && m.author_id !== user.id) {
               setUnread((prev) => ({ ...prev, [m.channel_id]: (prev[m.channel_id] ?? 0) + 1 }));
+              if (m.mentions?.includes(user.id)) {
+                pushToast({
+                  title: "Te mencionaron",
+                  text: `${m.author?.display_name ?? "Alguien"} te mencionó en un mensaje.`,
+                  durationMs: 10000,
+                  actionLabel: "Ir",
+                  onAction: () => {
+                    setHomeOpen(false);
+                    setSelectedChannelId(m.channel_id);
+                  },
+                });
+              }
             }
             break;
           }
@@ -1979,8 +2383,11 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             break;
           }
           case "SPEAKING": {
-            const d = data as { user_id: number; client_id: number; speaking: boolean };
-            setSpeakingUsers((prev) => ({ ...prev, [peerKey(d.user_id, d.client_id)]: d.speaking }));
+            const d = data as { user_id: number; client_id: number; speaking: boolean; level?: string };
+            const k = peerKey(d.user_id, d.client_id);
+            setSpeakingUsers((prev) => ({ ...prev, [k]: d.speaking }));
+            const lvl = d.level ?? (d.speaking ? "loud" : "silent");
+            setSpeakingLevel((prev) => (prev[k] === lvl ? prev : { ...prev, [k]: lvl }));
             break;
           }
           case "VOICE_STATE": {
@@ -2009,6 +2416,58 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                 delete next[k];
                 return next;
               });
+            }
+            break;
+          }
+          case "USER_STATUS": {
+            const d = data as { user_id: number; status: UserStatus; status_text: string };
+            setMembers((prev) => prev.map((m) => (m.id === d.user_id ? { ...m, status: d.status, status_text: d.status_text } : m)));
+            setFriends((prev) => prev.map((f) => (f.user.id === d.user_id ? { ...f, user: { ...f.user, status: d.status, status_text: d.status_text } } : f)));
+            break;
+          }
+          case "USER_PRESENCE": {
+            const d = data as { user_id: number; online: boolean; voice: VoiceLocation | null };
+            setFriends((prev) => prev.map((f) => (f.user.id === d.user_id ? { ...f, online: d.online, voice: d.voice } : f)));
+            break;
+          }
+          case "DM_MESSAGE": {
+            const m = data as DmMessage;
+            const peer = dmPeerRef.current;
+            const inOpen =
+              peer &&
+              ((m.from_user_id === peer.id && m.to_user_id === user.id) ||
+                (m.from_user_id === user.id && m.to_user_id === peer.id));
+            if (inOpen) {
+              setDmMessages((prev) => (prev.some((p) => p.id === m.id) ? prev : [...prev, m]));
+            } else if (m.from_user_id !== user.id) {
+              setDmUnread((prev) => ({ ...prev, [m.from_user_id]: (prev[m.from_user_id] ?? 0) + 1 }));
+            }
+            break;
+          }
+          case "DM_MESSAGE_UPDATE": {
+            const m = data as DmMessage;
+            setDmMessages((prev) => prev.map((p) => (p.id === m.id ? m : p)));
+            break;
+          }
+          case "DM_MESSAGE_DELETE": {
+            const d = data as { id: number };
+            setDmMessages((prev) => prev.filter((p) => p.id !== d.id));
+            break;
+          }
+          case "ROLE_CREATE":
+          case "ROLE_UPDATE": {
+            const d = data as { server_id: number; role: Role };
+            if (d.server_id === selectedServerIdRef.current) {
+              void loadServerExtras(d.server_id);
+              api.listMembers(d.server_id).then(setMembers).catch(() => undefined);
+            }
+            break;
+          }
+          case "ROLE_DELETE": {
+            const d = data as { server_id: number; role_id: number };
+            if (d.server_id === selectedServerIdRef.current) {
+              void loadServerExtras(d.server_id);
+              api.listMembers(d.server_id).then(setMembers).catch(() => undefined);
             }
             break;
           }
@@ -2121,6 +2580,11 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     try {
       const channel = await api.createChannel(
         selectedServerId, newChannelName.trim(), newChannelType, newChannelTopic.trim(),
+        {
+          is_private: newChannelPrivate,
+          slowmode_seconds: newChannelSlowmode,
+          member_ids: newChannelPrivate ? newChannelMembers : undefined,
+        },
       );
       // El hub también difunde CHANNEL_CREATE a esta misma sesión: deduplicar por id
       // (el evento WS puede llegar antes que esta respuesta).
@@ -2173,7 +2637,11 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     setModalLoading(true);
     setModalError(null);
     try {
-      const updated = await api.updateChannel(editChannelTarget.id, editChannelName.trim(), editChannelTopic.trim());
+      const updated = await api.updateChannel(editChannelTarget.id, editChannelName.trim(), editChannelTopic.trim(), {
+        is_private: editChannelPrivate,
+        slowmode_seconds: editChannelSlowmode,
+        member_ids: editChannelPrivate ? editChannelMembers : undefined,
+      });
       setChannels((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
       setEditChannelTarget(null);
     } catch (err) {
@@ -2423,6 +2891,212 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     }
   }
 
+  // ── Inicio: mensajes directos, búsqueda, fijados, invites, roles, bans ─────
+  async function openDm(peer: User) {
+    setHomeOpen(true);
+    setDmPeer(peer);
+    setDmUnread((prev) => {
+      if (!prev[peer.id]) return prev;
+      const next = { ...prev };
+      delete next[peer.id];
+      return next;
+    });
+    try {
+      setDmMessages(await api.listDm(peer.id));
+    } catch (err) {
+      handleError(err);
+    }
+  }
+
+  async function submitDmSend(e: FormEvent) {
+    e.preventDefault();
+    const peer = dmPeer;
+    const content = dmDraft.trim();
+    if (!peer || !content || sendingDm) return;
+    setSendingDm(true);
+    try {
+      const msg = await api.sendDm(peer.id, content, dmReplyTo?.id ?? null);
+      setDmMessages((prev) => (prev.some((p) => p.id === msg.id) ? prev : [...prev, msg]));
+      setDmDraft("");
+      setDmReplyTo(null);
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setSendingDm(false);
+    }
+  }
+
+  async function submitDmEdit(id: number) {
+    const content = dmEditDraft.trim();
+    if (!content) return;
+    try {
+      const updated = await api.editDm(id, content);
+      setDmMessages((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      setDmEditId(null);
+    } catch (err) {
+      handleError(err);
+    }
+  }
+
+  async function searchFriends() {
+    if (!friendSearch.trim()) {
+      setFriendResults([]);
+      return;
+    }
+    try {
+      setFriendResults(await api.searchUsers(friendSearch.trim()));
+    } catch (err) {
+      handleError(err);
+    }
+  }
+
+  // "Silenciar para mí": volumen 0 reversible (guarda el volumen anterior).
+  function toggleMuteForMe(userId: number) {
+    const cur = userVolumes[userId] ?? 1;
+    const readPrev = (): Record<string, number> => {
+      try { return JSON.parse(localStorage.getItem("dslite.mutedForMePrev") || "{}") as Record<string, number>; }
+      catch { return {}; }
+    };
+    if (cur === 0) {
+      const prev = readPrev()[userId] ?? 1;
+      setUserVolumes((p) => ({ ...p, [userId]: prev === 0 ? 1 : prev }));
+    } else {
+      const prevMap = readPrev();
+      prevMap[userId] = cur;
+      try { localStorage.setItem("dslite.mutedForMePrev", JSON.stringify(prevMap)); } catch { /* sin storage */ }
+      setUserVolumes((p) => ({ ...p, [userId]: 0 }));
+    }
+  }
+
+  async function loadServerExtras(serverId: number) {
+    try { setServerRoles(await api.listRoles(serverId)); } catch { setServerRoles([]); }
+    try { setBans(await api.listBans(serverId)); } catch { setBans([]); }
+    try { setMyInvites(await api.listInvites(serverId)); } catch { setMyInvites([]); }
+  }
+
+  async function createInviteLink() {
+    if (!currentServer) return;
+    try {
+      const inv = await api.createInvite(currentServer.id);
+      const link = `${window.location.origin}/?invite=${inv.code}`;
+      try { await navigator.clipboard.writeText(link); } catch { /* clipboard no disponible */ }
+      pushToast({ title: "Invitación creada", text: `Link copiado: ${link}`, durationMs: 12000 });
+      void loadServerExtras(currentServer.id);
+    } catch (err) {
+      handleError(err);
+    }
+  }
+
+  async function joinWithCode(codeRaw: string) {
+    const code = codeRaw.trim().replace(/.*invite=/, "").split(/[/?#\s]/)[0];
+    if (!code) return;
+    try {
+      const srv = await api.joinByInvite(code);
+      await reloadServers();
+      setSelectedServerId(srv.id);
+      setHomeOpen(false);
+      setDiscoverOpen(false);
+      setDiscoverInviteCode("");
+      pushToast({ title: "Servidor", text: `Te uniste a “${srv.name}”. ¡A explorar!`, durationMs: 6000 });
+    } catch (err) {
+      handleError(err);
+    }
+  }
+
+  async function togglePinMessage(m: Message) {
+    try {
+      const updated = await api.setMessagePinned(m.id, !m.pinned_at);
+      setMessages((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+      setPinnedMessages((prev) =>
+        prev.some((p) => p.id === updated.id)
+          ? updated.pinned_at
+            ? prev.map((p) => (p.id === updated.id ? updated : p))
+            : prev.filter((p) => p.id !== updated.id)
+          : updated.pinned_at
+            ? [updated, ...prev]
+            : prev,
+      );
+    } catch (err) {
+      handleError(err);
+    }
+  }
+
+  async function openPinned() {
+    if (!selectedChannelId) return;
+    try {
+      setPinnedMessages(await api.listPinned(selectedChannelId));
+      setPinnedOpen(true);
+    } catch (err) {
+      handleError(err);
+    }
+  }
+
+  async function submitSearch() {
+    if (!currentServer || !searchQuery.trim()) {
+      setSearchResults([]);
+      return;
+    }
+    try {
+      setSearchResults(await api.searchMessages(currentServer.id, searchQuery.trim()));
+      setSearchOpen(true);
+    } catch (err) {
+      handleError(err);
+    }
+  }
+
+  async function assignMemberRole(member: Member, value: string) {
+    if (!currentServer) return;
+    try {
+      if (value.startsWith("role:")) {
+        await api.setMemberCustomRole(currentServer.id, member.id, Number(value.slice(5)));
+      } else if (value === "__none") {
+        await api.setMemberCustomRole(currentServer.id, member.id, null);
+      } else {
+        await api.setMemberRole(currentServer.id, member.id, value as "admin" | "member");
+      }
+      setMembers(await api.listMembers(currentServer.id));
+      setServers(await api.listServers());
+    } catch (err) {
+      handleError(err);
+    }
+  }
+
+  async function saveRoleForm() {
+    if (!currentServer || !roleName.trim()) return;
+    setModalLoading(true);
+    setModalError(null);
+    try {
+      if (editingRoleId) {
+        await api.updateRole(currentServer.id, editingRoleId, { name: roleName.trim(), permissions: rolePerms });
+      } else {
+        await api.createRole(currentServer.id, roleName.trim(), rolePerms);
+      }
+      setRoleName("");
+      setEditingRoleId(null);
+      setRolePerms(PERM_DEFAULT_MEMBER);
+      await loadServerExtras(currentServer.id);
+      setMembers(await api.listMembers(currentServer.id));
+    } catch (err) {
+      setModalError(err instanceof ApiError ? err.message : "No se pudo guardar el rol.");
+    } finally {
+      setModalLoading(false);
+    }
+  }
+
+  function deleteRoleById(role: Role) {
+    if (!currentServer) return;
+    const srv = currentServer;
+    setConfirm({
+      title: `¿Borrar el rol ${role.name}?`,
+      body: "Los miembros con este rol vuelven a Usuario común.",
+      action: async () => {
+        await api.deleteRole(srv.id, role.id);
+        await loadServerExtras(srv.id);
+        setMembers(await api.listMembers(srv.id));
+      },
+    });
+  }
+
   function openCtxMenu(e: ReactMouseEvent, snap: ContextSnap) {
     e.preventDefault();
     setCtxMenu({
@@ -2446,6 +3120,28 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     }
   }
 
+  // Contenido con @menciones resaltadas (ids que resolvió el servidor).
+  function renderContent(m: Message) {
+    const ids = new Set(m.mentions ?? []);
+    if (!ids.size || !m.content.includes("@")) return m.content;
+    const byName = new Map<string, number>();
+    for (const u of members) byName.set(u.username.toLowerCase(), u.id);
+    if (m.author) byName.set(m.author.username.toLowerCase(), m.author.id);
+    return m.content.split(/(@[A-Za-z0-9_.]+)/g).map((part, i) => {
+      if (part.startsWith("@")) {
+        const uid = byName.get(part.slice(1).toLowerCase());
+        if (uid !== undefined && ids.has(uid)) {
+          return (
+            <span key={i} className="mention">
+              {part}
+            </span>
+          );
+        }
+      }
+      return part;
+    });
+  }
+
   async function handleSend(e: FormEvent) {
     e.preventDefault();
     const content = draft.trim();
@@ -2453,8 +3149,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     setSending(true);
     setError(null);
     try {
-      const msg = await api.sendMessage(selectedChannelId, content);
+      const msg = await api.sendMessage(selectedChannelId, content, replyTo?.id ?? null);
       setDraft("");
+      setReplyTo(null);
       // El WS también lo va a difundir a esta misma sesión: upsert por id evita duplicar.
       setMessages((prev) => (prev.some((p) => p.id === msg.id) ? prev : [...prev, msg]));
     } catch (err) {
@@ -2500,6 +3197,10 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
 
   const friendMap: Record<number, FriendEntry> = Object.fromEntries(friends.map((f) => [f.user.id, f]));
   const pendingIncomingCount = friends.filter((f) => f.status === "pending" && f.requested_by !== user.id).length;
+  const dmUnreadTotal = Object.values(dmUnread).reduce((sum, n) => sum + n, 0);
+  const homeFriendsAccepted = friends.filter((f) => f.status === "accepted");
+  const homeFriendsPendingIn = friends.filter((f) => f.status === "pending" && f.requested_by !== user.id);
+  const homeFriendsPendingOut = friends.filter((f) => f.status === "pending" && f.requested_by === user.id);
   const ctxMember = ctxMenu ? members.find((m) => m.id === ctxMenu.snap.id) : undefined;
   const ctxVoice = ctxMenu ? voiceUsers.find((v) => v.user_id === ctxMenu.snap.id) : undefined;
   const ctxFriend = ctxMenu ? friendMap[ctxMenu.snap.id] : undefined;
@@ -2507,9 +3208,10 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     ? Object.keys(remoteVideos).find((k) => k.startsWith(`${ctxVoice.user_id}:`))
     : undefined;
   const ctxMuted = ctxVoice ? !!mutedPeers[peerKey(ctxVoice.user_id, ctxVoice.client_id)] : false;
-  const ctxCanMute = !!ctxMenu && ctxMenu.snap.id !== user.id && canManage && !!ctxVoice &&
+  const ctxCanMute = !!ctxMenu && ctxMenu.snap.id !== user.id && canKick && !!ctxVoice &&
     ctxMember?.role !== "owner" && !(currentServer?.role === "admin" && ctxMember?.role === "admin");
-  const ctxCanModerate = !!ctxMenu && ctxMenu.snap.id !== user.id && canManage && !!ctxMember && ctxMember.role !== "owner";
+  const ctxCanModerate = !!ctxMenu && ctxMenu.snap.id !== user.id && canKick && !!ctxMember && ctxMember.role !== "owner";
+  const ctxCanRoles = !!ctxMenu && ctxMenu.snap.id !== user.id && canManageRoles && !!ctxMember && ctxMember.role !== "owner";
 
   function ctxItem(label: string, onClick: () => void, opts?: { danger?: boolean }) {
     return (
@@ -2533,7 +3235,21 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     <div className="app-shell">
       {/* ── Riel de servidores ─────────────────────────────────────────── */}
       <nav className="server-rail" aria-label="Mis servidores">
-        <div className="rail-logo" title="DSlite" aria-hidden="true"><img src="/logo.png" alt="" /></div>
+        <button
+          type="button"
+          className={`rail-logo rail-logo--btn${homeOpen ? " rail-logo--active" : ""}`}
+          title="Inicio (amigos y mensajes directos)"
+          aria-label="Ir al inicio: amigos y mensajes directos"
+          aria-current={homeOpen ? "true" : undefined}
+          onClick={() => { setHomeOpen(true); setDmPeer(null); void loadFriends(); }}
+        >
+          <img src="/logo.png" alt="" />
+          {dmUnreadTotal > 0 && (
+            <span className="rail-unread" aria-label={`${dmUnreadTotal} mensajes directos sin leer`}>
+              {dmUnreadTotal > 99 ? "99+" : dmUnreadTotal}
+            </span>
+          )}
+        </button>
         {servers.map((s) => {
           const unreadCount = Object.entries(unread).reduce(
             (sum, [cid, n]) => (channelServer[Number(cid)] === s.id ? sum + n : sum), 0,
@@ -2546,7 +3262,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             title={s.name}
             aria-label={`Servidor ${s.name}`}
             aria-current={s.id === selectedServerId ? "true" : undefined}
-            onClick={() => setSelectedServerId(s.id)}
+            onClick={() => { setSelectedServerId(s.id); setHomeOpen(false); }}
           >
             {s.icon_url ? <img className="rail-server__img" src={s.icon_url} alt="" /> : initials(s.name)}
             {unreadCount > 0 && (
@@ -2578,9 +3294,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
         <button
           type="button"
           className="rail-server"
-          title="Amigos"
-          aria-label="Abrir amigos"
-          onClick={() => { setFriendsOpen(true); void loadFriends(); }}
+          title="Inicio (amigos y mensajes directos)"
+          aria-label="Abrir inicio: amigos y mensajes directos"
+          onClick={() => { setHomeOpen(true); setDmPeer(null); void loadFriends(); }}
         >
           👥
           {pendingIncomingCount > 0 && (
@@ -2601,6 +3317,54 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
         />
       )}
       <aside className={`sidebar${mobileSidebarOpen ? " sidebar--open" : ""}`}>
+        {homeOpen ? (
+          <>
+            <div className="sidebar-header">
+              <span className="sidebar-title">Mensajes directos</span>
+            </div>
+            <div className="sidebar-scroll">
+              <ul className="dm-list">
+                {friends
+                  .filter((f) => f.status === "accepted")
+                  .map((f) => (
+                    <li key={f.user.id}>
+                      <button
+                        type="button"
+                        className={`dm-list__item${dmPeer?.id === f.user.id ? " dm-list__item--active" : ""}`}
+                        onClick={() => { void openDm(f.user); setMobileSidebarOpen(false); }}
+                      >
+                        <span className="avatar-wrap">
+                          <Avatar name={f.user.display_name} size="sm" src={f.user.avatar_url ?? undefined} />
+                          <StatusDot status={f.online ? (f.user.status ?? "online") : "offline"} />
+                        </span>
+                        <span className="dm-list__info">
+                          <span className="dm-list__name" style={f.user.name_color ? { color: f.user.name_color } : undefined}>
+                            {f.user.display_name}
+                          </span>
+                          <span className="dm-list__sub">
+                            {f.voice
+                              ? `En voz: ${f.voice.channel_name ?? "canal"} · ${f.voice.server_name ?? ""}`
+                              : f.online
+                                ? f.user.status_text || `@${f.user.username}`
+                                : "Desconectado"}
+                          </span>
+                        </span>
+                        {!!dmUnread[f.user.id] && (
+                          <span className="rail-unread" aria-label={`${dmUnread[f.user.id]} sin leer`}>
+                            {dmUnread[f.user.id] > 99 ? "99+" : dmUnread[f.user.id]}
+                          </span>
+                        )}
+                      </button>
+                    </li>
+                  ))}
+              </ul>
+              {friends.filter((f) => f.status === "accepted").length === 0 && (
+                <p className="sidebar-empty">Todavía no tenés amigos.<br />Buscalos en Inicio → Agregar.</p>
+              )}
+            </div>
+          </>
+        ) : (
+          <>
         <div className="sidebar-header">
           {currentServer && <Avatar name={currentServer.name} size="sm" src={currentServer.icon_url ?? undefined} />}
           <span className="sidebar-title">{currentServer?.name ?? "DSlite"}</span>
@@ -2613,28 +3377,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             {canManage && (
               <Button
                 type="button" variant="ghost" size="sm"
-                onClick={() => { setRenameServerName(currentServer.name); setRenameServerPublic(Boolean(currentServer.is_public)); setModalError(null); setRenameServerOpen(true); }}
+                onClick={() => { setRenameServerName(currentServer.name); setRenameServerPublic(Boolean(currentServer.is_public)); setModalError(null); setRenameServerOpen(true); void loadServerExtras(currentServer.id); }}
               >
-                ⚙️ Configuración
-              </Button>
-            )}
-            {currentServer.role !== "owner" && (
-              <Button
-                type="button" variant="ghost" size="sm" className="server-actions__danger"
-                onClick={() =>
-                  setConfirm({
-                    title: `¿Abandonar “${currentServer.name}”?`,
-                    body: "Dejás de ser miembro y perdés acceso a sus canales y mensajes.",
-                    action: async () => {
-                      const remaining = servers.filter((s) => s.id !== currentServer.id);
-                      await api.removeMember(currentServer.id, user.id);
-                      setServers(remaining);
-                      if (selectedServerId === currentServer.id) setSelectedServerId(remaining[0]?.id ?? null);
-                    },
-                  })
-                }
-              >
-                Abandonar
+                <GearIcon /> Configuración
               </Button>
             )}
           </div>
@@ -2643,13 +3388,13 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
         <div className="sidebar-scroll">
           <div className="sidebar-section-title">
             <span>Canales</span>
-            {canManage && (
+            {canManageChannels && (
               <button
                 type="button"
                 className="icon-btn"
                 title="Crear canal"
                 aria-label="Crear canal"
-                onClick={() => { setModalError(null); setChannelModalOpen(true); }}
+                onClick={() => { setModalError(null); setNewChannelPrivate(false); setNewChannelSlowmode(0); setNewChannelMembers([]); setChannelModalOpen(true); }}
               >
                 +
               </button>
@@ -2674,15 +3419,16 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                   onDoubleClick={() => { if (ch.type === "voice") void joinVoice(ch); }}
                   title={ch.type === "voice" ? "Doble click para unirte al canal de voz" : undefined}
                 >
-                  <span aria-hidden="true">{ch.type === "voice" ? "🔊" : "#"}</span>
+                  <span aria-hidden="true" className="channel-row__icon">{ch.type === "voice" ? <SpeakerIcon /> : <HashIcon />}</span>
                   <span className="channel-name">{ch.name}</span>
+                  {ch.is_private && <span className="channel-private" title="Canal privado" aria-label="Canal privado"><LockIcon /></span>}
                   {!!unread[ch.id] && (
                     <span className="channel-unread" aria-label={`${unread[ch.id]} sin leer`}>
                       {unread[ch.id] > 99 ? "99+" : unread[ch.id]}
                     </span>
                   )}
                 </button>
-                {canManage && (
+                {canManageChannels && (
                   <button
                     type="button"
                     className="icon-btn channel-delete"
@@ -2692,13 +3438,16 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                       setEditChannelTarget(ch);
                       setEditChannelName(ch.name);
                       setEditChannelTopic(ch.topic);
+                      setEditChannelPrivate(Boolean(ch.is_private));
+                      setEditChannelSlowmode(ch.slowmode_seconds ?? 0);
+                      setEditChannelMembers(ch.member_ids ?? []);
                       setModalError(null);
                     }}
                   >
                     ✏️
                   </button>
                 )}
-                {canManage && (
+                {canManageChannels && (
                   <button
                     type="button"
                     className="icon-btn channel-delete"
@@ -2729,7 +3478,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                       return (
                         <li
                           key={v.client_id}
-                          className={`voice-users__row${(speaking[v.client_id === myClientIdRef.current ? "me" : peerKey(v.user_id, v.client_id)] || !!speakingUsers[peerKey(v.user_id, v.client_id)]) ? " voice-users__row--speaking" : ""}`}
+                          className={`voice-users__row${(speaking[v.client_id === myClientIdRef.current ? "me" : peerKey(v.user_id, v.client_id)] || !!speakingUsers[peerKey(v.user_id, v.client_id)]) ? " voice-users__row--speaking" : ""}${(isMe ? ownLevel === "soft" : speakingLevel[peerKey(v.user_id, v.client_id)] === "soft") ? " voice-users__row--noisy" : ""}`}
                           onContextMenu={(e) => openCtxMenu(e, {
                             id: v.user_id,
                             username: member?.username ?? "",
@@ -2741,28 +3490,30 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                           <span className={`avatar-wrap${(speaking[v.client_id === myClientIdRef.current ? "me" : peerKey(v.user_id, v.client_id)] || !!speakingUsers[peerKey(v.user_id, v.client_id)]) ? " avatar-wrap--speaking" : ""}`}>
                             <Avatar name={member?.display_name ?? `Usuario ${v.user_id}`} size="sm" src={member?.avatar_url ?? undefined} />
                           </span>
-                          {remoteVideos[peerKey(v.user_id, v.client_id)] && (
+                          {(shareAvail[peerKey(v.user_id, v.client_id)] || remoteVideos[peerKey(v.user_id, v.client_id)]) && (
                             isMe ? (
-                              <span className="voice-users__share" aria-label="Compartiendo pantalla">🖥️</span>
+                              <span className="voice-users__share" aria-label="Compartiendo pantalla"><MonitorIcon /></span>
                             ) : (
                               <button
                                 type="button"
                                 className="icon-btn voice-users__share-btn"
-                                title={`Ver pantalla de ${member?.display_name ?? "este usuario"}`}
-                                aria-label={`Ver pantalla de ${member?.display_name ?? "este usuario"}`}
+                                title={`Ver la pantalla de ${member?.display_name ?? "este usuario"}`}
+                                aria-label={`Ver la pantalla de ${member?.display_name ?? "este usuario"}`}
                                 onClick={() => {
-                                  setHiddenShares((prev) => ({ ...prev, [peerKey(v.user_id, v.client_id)]: false }));
-                                  setWatchingKey(peerKey(v.user_id, v.client_id));
+                                  requestWatch(peerKey(v.user_id, v.client_id));
                                   setSelectedChannelId(v.channel_id);
                                 }}
                               >
-                                🖥️
+                                <MonitorIcon />
                               </button>
                             )
                           )}
                           <span className="voice-users__name" style={member?.name_color ? { color: member.name_color } : undefined}>
                             {member?.display_name ?? member?.username ?? `Usuario ${v.user_id}`}
                             {(isMe ? (muted || deafened || forcedMute) : !!mutedPeers[peerKey(v.user_id, v.client_id)]) && <MicIcon off />}
+                            {(isMe ? ownLevel === "soft" : speakingLevel[peerKey(v.user_id, v.client_id)] === "soft") && (
+                              <span className="voice-users__noise" aria-label="Ruido de fondo">ruido</span>
+                            )}
                           </span>
                           {(isMe ? yellActive : !!yellUsers[peerKey(v.user_id, v.client_id)]) && (
                             <span className="voice-users__yell" aria-label="Gritando (yell) a todo el servidor">🗣️</span>
@@ -2790,12 +3541,14 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             aria-label="Abrir configuración"
             onClick={() => { setAudioSettingsOpen(true); void refreshAudioDevices(); }}
           >
-            ⚙️
+            <GearIcon />
           </button>
           <Button type="button" variant="ghost" size="sm" onClick={onLogout} aria-label="Cerrar sesión" title="Cerrar sesión">
             ⏻
           </Button>
         </div>
+          </>
+        )}
       </aside>
 
       {/* ── Área principal ─────────────────────────────────────────────── */}
@@ -2811,10 +3564,69 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           </button>
           <div className="main-header__titles">
             <span className="main-header__channel">
-              {currentChannel ? `${currentChannel.type === "voice" ? "🔊" : "#"} ${currentChannel.name}` : "DSlite"}
+              {currentChannel ? (
+                <>
+                  <span className="channel-row__icon">{currentChannel.type === "voice" ? <SpeakerIcon /> : <HashIcon />}</span>{" "}
+                  {currentChannel.name}
+                  {currentChannel.is_private && <span className="channel-private" title="Canal privado"><LockIcon /></span>}
+                </>
+              ) : (
+                "DSlite"
+              )}
             </span>
             {currentChannel?.topic && <span className="main-header__topic">{currentChannel.topic}</span>}
           </div>
+          {!homeOpen && currentServer && currentChannel?.type === "text" && (
+            <div className="main-search">
+              <SearchIcon />
+              <input
+                className="main-search__input"
+                value={searchQuery}
+                placeholder="Buscar en el servidor"
+                aria-label="Buscar mensajes en el servidor"
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  if (!e.target.value.trim()) setSearchOpen(false);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void submitSearch();
+                  }
+                  if (e.key === "Escape") setSearchOpen(false);
+                }}
+              />
+              {searchOpen && (
+                <div className="search-results" role="listbox" aria-label="Resultados de búsqueda">
+                  {searchResults.length === 0 ? (
+                    <p className="search-results__empty">Sin resultados para “{searchQuery}”.</p>
+                  ) : (
+                    searchResults.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        className="search-results__item"
+                        onClick={() => {
+                          setHomeOpen(false);
+                          setSelectedChannelId(m.channel_id);
+                          setSearchOpen(false);
+                        }}
+                      >
+                        <strong>{m.author?.display_name ?? "Usuario"}</strong>
+                        <span>{m.content.slice(0, 110)}</span>
+                        <time>{formatTime(m.created_at)}</time>
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+          {!homeOpen && currentChannel?.type === "text" && (
+            <button type="button" className="icon-btn" title="Mensajes fijados" aria-label="Ver mensajes fijados" onClick={() => { void openPinned(); }}>
+              <PinIcon />
+            </button>
+          )}
           <Badge tone={wsBadge.tone}>{wsBadge.text}</Badge>
         </header>
 
@@ -2826,7 +3638,263 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
 
 
 
-        {!currentServer ? (
+        {homeOpen ? (
+          <div className="home">
+            {dmPeer ? (
+              <div className="dm-chat">
+                <header className="dm-chat__header">
+                  <Avatar name={dmPeer.display_name} size="sm" src={dmPeer.avatar_url ?? undefined} />
+                  <strong style={dmPeer.name_color ? { color: dmPeer.name_color } : undefined}>{dmPeer.display_name}</strong>
+                  <span className="dm-chat__handle">@{dmPeer.username}</span>
+                  <span className="voice-stage__spacer" />
+                  <Button
+                    type="button" variant="secondary" size="sm"
+                    onClick={() => {
+                      void startDmCall({
+                        id: dmPeer.id, username: dmPeer.username, display_name: dmPeer.display_name,
+                        avatar_url: dmPeer.avatar_url, name_color: dmPeer.name_color, role: "member",
+                      } as Member);
+                    }}
+                  >
+                    📞 Llamar
+                  </Button>
+                  <button type="button" className="icon-btn" aria-label="Volver a amigos" title="Volver" onClick={() => setDmPeer(null)}><XIcon /></button>
+                </header>
+                <div className="dm-chat__messages" ref={dmScrollRef}>
+                  {dmMessages.length === 0 && <p className="sidebar-empty">Todavía no hay mensajes con {dmPeer.display_name}. ¡Saludá!</p>}
+                  {dmMessages.map((m) => {
+                    const own = m.from_user_id === user.id;
+                    return (
+                      <div key={m.id} className={`dm-msg${own ? " dm-msg--own" : ""}`}>
+                        <Avatar name={m.author?.display_name ?? "?"} size="sm" src={m.author?.avatar_url ?? undefined} />
+                        <div className="message__body">
+                          <div className="message__head">
+                            <span className="message__author" style={m.author?.name_color ? { color: m.author.name_color } : undefined}>
+                              {m.author?.display_name ?? "Usuario"}
+                            </span>
+                            <time className="message__time">{formatTime(m.created_at)}</time>
+                            {m.edited_at && <span className="message__edited">(editado)</span>}
+                          </div>
+                          {m.reply && (
+                            <div className="message__reply">
+                              <ReplyIcon />
+                              <span><strong>{m.reply.author_name ?? "Usuario"}</strong> {m.reply.content.slice(0, 90)}</span>
+                            </div>
+                          )}
+                          {dmEditId === m.id ? (
+                            <div className="message__edit">
+                              <textarea
+                                className="message__edit-input" value={dmEditDraft} rows={2} maxLength={2000} autoFocus
+                                aria-label="Editar mensaje directo"
+                                onChange={(e) => setDmEditDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void submitDmEdit(m.id); }
+                                  if (e.key === "Escape") setDmEditId(null);
+                                }}
+                              />
+                              <div className="message__edit-actions">
+                                <Button type="button" size="sm" onClick={() => { void submitDmEdit(m.id); }}>Guardar</Button>
+                                <Button type="button" size="sm" variant="ghost" onClick={() => setDmEditId(null)}>Cancelar</Button>
+                              </div>
+                            </div>
+                          ) : (
+                            <p className="message__content">{m.content}</p>
+                          )}
+                          <div className="dm-msg__actions">
+                            <button type="button" onClick={() => setDmReplyTo(m)}>Responder</button>
+                            {own && (
+                              <>
+                                <button type="button" onClick={() => { setDmEditId(m.id); setDmEditDraft(m.content); }}>Editar</button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void api.deleteDm(m.id)
+                                      .then(() => setDmMessages((prev) => prev.filter((p) => p.id !== m.id)))
+                                      .catch(handleError);
+                                  }}
+                                >
+                                  Borrar
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                {dmReplyTo && (
+                  <div className="composer__reply-bar">
+                    <ReplyIcon />
+                    <span>Respondiendo a <strong>{dmReplyTo.author?.display_name}</strong>: {dmReplyTo.content.slice(0, 80)}</span>
+                    <button type="button" className="icon-btn" aria-label="Cancelar respuesta" onClick={() => setDmReplyTo(null)}><XIcon /></button>
+                  </div>
+                )}
+                <form className="composer" onSubmit={submitDmSend}>
+                  <label className="sr-only" htmlFor="dm-composer-input">Mensaje para {dmPeer.display_name}</label>
+                  <textarea
+                    id="dm-composer-input"
+                    className="composer__input"
+                    value={dmDraft}
+                    rows={1}
+                    maxLength={2000}
+                    placeholder={`Mensaje para ${dmPeer.display_name} (Enter para enviar)`}
+                    onChange={(e) => setDmDraft(e.target.value)}
+                    onKeyDown={onComposerKeyDown}
+                  />
+                  {dmDraft.length >= 1800 && <span className="composer__count" aria-hidden="true">{dmDraft.length}/2000</span>}
+                  <Button type="submit" loading={sendingDm} disabled={!dmDraft.trim()}>Enviar</Button>
+                </form>
+              </div>
+            ) : (
+              <div className="home__friends">
+                <h2>Amigos</h2>
+                <div className="home__tabs" role="tablist" aria-label="Secciones de amigos">
+                  {(
+                    [
+                      { id: "online", label: "En línea" },
+                      { id: "all", label: "Todos" },
+                      { id: "pending", label: "Pendientes" },
+                      { id: "add", label: "Agregar" },
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={homeTab === t.id}
+                      className={`home__tab${homeTab === t.id ? " home__tab--active" : ""}`}
+                      onClick={() => setHomeTab(t.id)}
+                    >
+                      {t.label}
+                      {t.id === "pending" && pendingIncomingCount > 0 && <span className="rail-unread">{pendingIncomingCount}</span>}
+                    </button>
+                  ))}
+                </div>
+                {homeTab === "add" ? (
+                  <div className="home__add">
+                    <form
+                      className="home__add-form"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void searchFriends();
+                      }}
+                    >
+                      <input
+                        className="home__add-input"
+                        value={friendSearch}
+                        placeholder="Buscar por username o nombre…"
+                        aria-label="Buscar usuario para agregar"
+                        onChange={(e) => setFriendSearch(e.target.value)}
+                      />
+                      <Button type="submit" size="sm">Buscar</Button>
+                    </form>
+                    <ul className="home__list">
+                      {friendResults.map((u) => {
+                        const existing = friendMap[u.id];
+                        return (
+                          <li key={u.id} className="home__row">
+                            <span className="avatar-wrap">
+                              <Avatar name={u.display_name} size="sm" src={u.avatar_url ?? undefined} />
+                              <StatusDot status={u.status} />
+                            </span>
+                            <span className="home__row-info">
+                              <strong style={u.name_color ? { color: u.name_color } : undefined}>{u.display_name}</strong>
+                              <span>@{u.username}</span>
+                            </span>
+                            {existing?.status === "accepted" ? (
+                              <span className="home__row-note">Ya son amigos</span>
+                            ) : existing?.status === "pending" ? (
+                              <span className="home__row-note">Pendiente</span>
+                            ) : (
+                              <Button type="button" size="sm" variant="secondary" onClick={() => { void sendFriendRequest(u.id); }}>
+                                Agregar
+                              </Button>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    {friendSearch.trim() && friendResults.length === 0 && (
+                      <p className="sidebar-empty">Sin resultados para “{friendSearch}”.</p>
+                    )}
+                  </div>
+                ) : (
+                  <ul className="home__list">
+                    {(homeTab === "online"
+                      ? homeFriendsAccepted.filter((f) => f.online)
+                      : homeTab === "all"
+                        ? homeFriendsAccepted
+                        : homeFriendsPendingIn
+                    ).map((f) => (
+                      <li key={f.user.id} className="home__row">
+                        <span className="avatar-wrap">
+                          <Avatar name={f.user.display_name} size="sm" src={f.user.avatar_url ?? undefined} />
+                          <StatusDot status={f.online ? (f.user.status ?? "online") : "offline"} />
+                        </span>
+                        <span className="home__row-info">
+                          <strong style={f.user.name_color ? { color: f.user.name_color } : undefined}>{f.user.display_name}</strong>
+                          <span>
+                            {f.status === "pending"
+                              ? `@${f.user.username}`
+                              : f.voice
+                                ? `En voz: ${f.voice.channel_name ?? "canal"} · ${f.voice.server_name ?? ""}`
+                                : f.online
+                                  ? f.user.status_text || `@${f.user.username}`
+                                  : "Desconectado"}
+                          </span>
+                        </span>
+                        {f.status === "pending" ? (
+                          <>
+                            <Button type="button" size="sm" onClick={() => { void acceptFriendRequest(f.user.id).catch(handleError); }}>Aceptar</Button>
+                            <Button type="button" size="sm" variant="ghost" onClick={() => { void removeFriend(f.user.id); }}>Rechazar</Button>
+                          </>
+                        ) : (
+                          <>
+                            <Button type="button" size="sm" variant="secondary" onClick={() => { void openDm(f.user); }}>Mensaje</Button>
+                            <Button
+                              type="button" size="sm" variant="ghost"
+                              onClick={() => {
+                                void startDmCall({
+                                  id: f.user.id, username: f.user.username, display_name: f.user.display_name,
+                                  avatar_url: f.user.avatar_url, name_color: f.user.name_color, role: "member",
+                                } as Member);
+                              }}
+                            >
+                              📞
+                            </Button>
+                          </>
+                        )}
+                      </li>
+                    ))}
+                    {homeTab === "pending" &&
+                      homeFriendsPendingOut.map((f) => (
+                        <li key={`out-${f.user.id}`} className="home__row">
+                          <span className="avatar-wrap">
+                            <Avatar name={f.user.display_name} size="sm" src={f.user.avatar_url ?? undefined} />
+                          </span>
+                          <span className="home__row-info">
+                            <strong>{f.user.display_name}</strong>
+                            <span>Esperando que acepte (@{f.user.username})</span>
+                          </span>
+                          <Button type="button" size="sm" variant="ghost" onClick={() => { void removeFriend(f.user.id); }}>Cancelar</Button>
+                        </li>
+                      ))}
+                  </ul>
+                )}
+                {homeTab === "online" && homeFriendsAccepted.filter((f) => f.online).length === 0 && (
+                  <p className="sidebar-empty">Ningún amigo en línea ahora mismo.</p>
+                )}
+                {homeTab === "all" && homeFriendsAccepted.length === 0 && (
+                  <p className="sidebar-empty">Todavía no tenés amigos. Buscalos en la pestaña Agregar.</p>
+                )}
+                {homeTab === "pending" && homeFriendsPendingIn.length === 0 && homeFriendsPendingOut.length === 0 && (
+                  <p className="sidebar-empty">No tenés solicitudes pendientes.</p>
+                )}
+              </div>
+            )}
+          </div>
+        ) : !currentServer ? (
           <div className="main-empty">
             <span className="main-empty__emoji" aria-hidden="true">👋</span>
             <h2>Todavía no tenés servidores</h2>
@@ -2837,13 +3905,27 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           <div className="voice-lobby">
             <span className="main-empty__emoji" aria-hidden="true">🔊</span>
             <h2>Canal de voz: {currentChannel.name}</h2>
-            <p className="voice-lobby__hint">
-              {joinedVoiceId === currentChannel.id
-                ? othersInVoice > 0
-                  ? `Estás conectado con ${othersInVoice} usuario${othersInVoice === 1 ? "" : "s"} 🎙️`
-                  : "Estás conectado 🎙️ — esperando a otros…"
-                : "Unite para hablar con los demás miembros en vivo."}
-            </p>
+            <div className="voice-lobby__help-row">
+              <button
+                type="button"
+                className="icon-btn voice-lobby__help-btn"
+                title="Ayuda de voz"
+                aria-label="Mostrar u ocultar la ayuda de voz"
+                aria-expanded={showVoiceHelp}
+                onClick={() => setShowVoiceHelp((v) => !v)}
+              >
+                ?
+              </button>
+            </div>
+            {showVoiceHelp && (
+              <p className="voice-lobby__hint">
+                {joinedVoiceId === currentChannel.id
+                  ? othersInVoice > 0
+                    ? `Estás conectado con ${othersInVoice} usuario${othersInVoice === 1 ? "" : "s"}.`
+                    : "Estás conectado — esperando a otros…"
+                  : "Unite para hablar con los demás miembros en vivo. Doble click en el canal o el botón de abajo."}
+              </p>
+            )}
 
             {voiceError && (
               <Alert tone="danger" title="Voz" onDismiss={() => setVoiceError(null)}>{voiceError}</Alert>
@@ -2864,10 +3946,12 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                 const linkLabel = link === "failed" || link === "disconnected" ? "sin conexión"
                   : link === "new" || link === "connecting" ? "conectando…" : null;
                 const peerMuted = !!mutedPeers[peerKey(v.user_id, v.client_id)];
+                const shareKey = peerKey(v.user_id, v.client_id);
+                const isNoisy = !isSpeaking && (isMe ? ownLevel === "soft" : speakingLevel[shareKey] === "soft");
                 return (
                   <li
                     key={v.client_id}
-                    className={`voice-lobby__user${isSpeaking ? " voice-lobby__user--speaking" : ""}`}
+                    className={`voice-lobby__user${isSpeaking ? " voice-lobby__user--speaking" : ""}${isNoisy ? " voice-lobby__user--noisy" : ""}`}
                     onContextMenu={(e) => openCtxMenu(e, {
                       id: v.user_id,
                       username: member?.username ?? "",
@@ -2888,27 +3972,34 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                         {linkLabel}
                       </span>
                     )}
+                    {isNoisy && <span className="voice-lobby__noise-badge">ruido de fondo</span>}
                     {(isMe ? yellActive : !!yellUsers[peerKey(v.user_id, v.client_id)]) && (
                       <span className="voice-lobby__yell-badge">🗣️ YELL</span>
                     )}
-                    {remoteVideos[peerKey(v.user_id, v.client_id)] && (
+                    {(shareAvail[shareKey] || remoteVideos[shareKey]) && (
                       isMe ? (
-                        <span className="voice-lobby__share-badge">🖥️ Compartiendo</span>
+                        <span className="voice-lobby__share-badge"><MonitorIcon /> Compartiendo{screenPausedSelf ? " (pausada)" : ""}</span>
+                      ) : watchingShares[shareKey] ? (
+                        <span className="voice-lobby__user-actions">
+                          <button type="button" className="voice-lobby__share-btn" onClick={() => setWatchingKey(shareKey)}>Mirando</button>
+                          <button type="button" className="icon-btn" title="Dejar de mirar" aria-label="Dejar de mirar" onClick={() => leaveWatch(shareKey)}><XIcon /></button>
+                        </span>
+                      ) : pausedShares[shareKey] ? (
+                        <button type="button" className="voice-lobby__share-btn" onClick={() => requestWatch(shareKey)}>
+                          <MonitorIcon /> Reanudar transmisión
+                        </button>
                       ) : (
                         <button
                           type="button" className="voice-lobby__share-btn"
                           title={`Ver la pantalla de ${member?.display_name ?? "este usuario"}`}
                           aria-label={`Ver la pantalla de ${member?.display_name ?? "este usuario"}`}
-                          onClick={() => {
-                            setHiddenShares((prev) => ({ ...prev, [peerKey(v.user_id, v.client_id)]: false }));
-                            setWatchingKey(peerKey(v.user_id, v.client_id));
-                          }}
+                          onClick={() => requestWatch(shareKey)}
                         >
-                          🖥️ {hiddenShares[peerKey(v.user_id, v.client_id)] ? "Mostrar pantalla" : "Ver pantalla"}
+                          <MonitorIcon /> Ver transmisión
                         </button>
                       )
                     )}
-                    {!isMe && canManage && member && !(currentServer?.role === "admin" && member.role === "owner") && (
+                    {!isMe && canKick && member && !(currentServer?.role === "admin" && member.role === "owner") && (
                       <span className="voice-lobby__user-actions">
                         {!(currentServer?.role === "admin" && member.role === "admin") && (
                           <button
@@ -2928,7 +4019,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                           aria-label={`Mover a ${member.display_name} a otro canal`}
                           onClick={() => openMoveModal(v)}
                         >
-                          ➡️
+                          <ArrowRightIcon />
                         </button>
                       </span>
                     )}
@@ -2971,6 +4062,12 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                       playsInline
                       ref={(el) => { if (el && el.srcObject !== focusedStream) el.srcObject = focusedStream; }}
                     />
+                    {focusedShareKey && focusedShareKey !== "me" && pausedShares[focusedShareKey] && (
+                      <div className="voice-stage__paused">
+                        <span>Pausado para vos</span>
+                        <Button type="button" size="sm" onClick={() => requestWatch(focusedShareKey)}>Reanudar</Button>
+                      </div>
+                    )}
                     <div className="voice-stage__bar">
                       <span className={`avatar-wrap${focusedShareKey && (speaking[focusedShareKey === "me" ? "me" : focusedShareKey] || !!speakingUsers[focusedShareKey]) ? " avatar-wrap--speaking" : ""}`}>
                         <Avatar name={focusedName} size="sm" src={focusedAvatar ?? undefined} />
@@ -2991,6 +4088,38 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                           }}
                         />
                       )}
+                      {focusedShareKey === "me" ? (
+                        <>
+                          <Button type="button" variant="ghost" size="sm" onClick={toggleSelfScreenPause}>
+                            {screenPausedSelf ? "Reanudar" : "Pausar"}
+                          </Button>
+                          <Button type="button" variant="ghost" size="sm" onClick={() => { void replaceScreenSource(); }}>
+                            Cambiar pantalla
+                          </Button>
+                          <select
+                            className="voice-stage__quality"
+                            value={screenQuality}
+                            aria-label="Calidad de la transmisión"
+                            title="Calidad de la transmisión"
+                            onChange={(e) => { void applyScreenQuality(e.target.value); }}
+                          >
+                            <option value="480p15">480p · 15fps</option>
+                            <option value="720p30">720p · 30fps</option>
+                            <option value="1080p30">1080p · 30fps</option>
+                            <option value="1080p60">1080p · 60fps</option>
+                          </select>
+                        </>
+                      ) : focusedShareKey ? (
+                        pausedShares[focusedShareKey] ? (
+                          <Button type="button" variant="ghost" size="sm" onClick={() => requestWatch(focusedShareKey)}>
+                            Reanudar
+                          </Button>
+                        ) : (
+                          <Button type="button" variant="ghost" size="sm" onClick={() => pauseWatchForMe(focusedShareKey)}>
+                            Pausar para mí
+                          </Button>
+                        )
+                      ) : null}
                       <button
                         type="button" className="icon-btn" title="Pantalla completa" aria-label="Ver en pantalla completa"
                         onClick={() => {
@@ -3000,10 +4129,16 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                           else void el.requestFullscreen().catch(() => undefined);
                         }}
                       >
-                        ⛶
+                        <MaximizeIcon />
                       </button>
-                      <button type="button" className="icon-btn" title="Dejar de ver" aria-label="Dejar de ver" onClick={() => setWatchingKey(null)}>
-                        ✕
+                      <button
+                        type="button" className="icon-btn" title="Dejar de mirar" aria-label="Dejar de mirar"
+                        onClick={() => {
+                          if (focusedShareKey && focusedShareKey !== "me") leaveWatch(focusedShareKey);
+                          else setWatchingKey(null);
+                        }}
+                      >
+                        <XIcon />
                       </button>
                     </div>
                   </div>
@@ -3033,7 +4168,10 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                         <div key={key} className={`voice-video-tile${(speaking[key] || !!speakingUsers[key]) ? " voice-video-tile--speaking" : ""}`}>
                           <button
                             type="button" className="voice-video-tile__main" title="Ver en grande"
-                            onClick={() => setWatchingKey(key)}
+                            onClick={() => {
+                              if (!watchingShares[key]) requestWatch(key);
+                              else setWatchingKey(key);
+                            }}
                           >
                             <video
                               autoPlay playsInline
@@ -3047,10 +4185,10 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                             </span>
                           </button>
                           <button
-                            type="button" className="icon-btn voice-video-tile__hide" title="Ocultar pantalla" aria-label={`Ocultar pantalla de ${nameOf(Number(key.split(":")[0]))}`}
-                            onClick={() => setHiddenShares((prev) => ({ ...prev, [key]: true }))}
+                            type="button" className="icon-btn voice-video-tile__hide" title="Dejar de mirar" aria-label={`Dejar de mirar la pantalla de ${nameOf(Number(key.split(":")[0]))}`}
+                            onClick={() => leaveWatch(key)}
                           >
-                            🙈
+                            <XIcon />
                           </button>
                           <button
                             type="button" className="icon-btn voice-video-tile__vol"
@@ -3061,7 +4199,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                               setScreenVolumes((prev) => ({ ...prev, [uid]: (prev[uid] ?? 1) === 0 ? 1 : 0 }));
                             }}
                           >
-                            {(screenVolumes[Number(key.split(":")[0])] ?? 1) === 0 ? "🔇" : "🔊"}
+                            <SpeakerIcon off={(screenVolumes[Number(key.split(":")[0])] ?? 1) === 0} />
                           </button>
                         </div>
                       );
@@ -3133,7 +4271,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
               )}
               {messages.map((m, idx) => {
                 const isOwn = m.author_id === user.id;
-                const canDelete = isOwn || canManage;
+                const canDelete = isOwn || canManageMessages;
                 const prev = messages[idx - 1];
                 const newDay = !prev || prev.created_at.slice(0, 10) !== m.created_at.slice(0, 10);
                 const grouped =
@@ -3167,7 +4305,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                     {grouped ? (
                       <span className="message__gutter" aria-hidden="true">
                         <time className="message__time-hover" dateTime={m.created_at}>
-                          {msgDate(m.created_at).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" })}
+                          {formatClock(msgDate(m.created_at))}
                         </time>
                       </span>
                     ) : (
@@ -3179,7 +4317,21 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                         <span className="message__author" style={m.author?.name_color ? { color: m.author.name_color } : undefined}>{m.author?.display_name ?? "Usuario eliminado"}</span>
                         <time className="message__time" dateTime={m.created_at}>{formatTime(m.created_at)}</time>
                         {m.edited_at && <span className="message__edited">(editado)</span>}
+                        {m.pinned_at && (
+                          <span className="message__pinned">
+                            <PinIcon /> Fijado
+                          </span>
+                        )}
                       </header>
+                      )}
+
+                      {m.reply && (
+                        <div className="message__reply">
+                          <ReplyIcon />
+                          <span>
+                            <strong>{m.reply.author_name}</strong> {m.reply.content.slice(0, 90)}
+                          </span>
+                        </div>
                       )}
 
                       {editingId === m.id ? (
@@ -3203,11 +4355,25 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                           </div>
                         </div>
                       ) : (
-                        <p className="message__content">{m.content}</p>
+                        <p className="message__content">{renderContent(m)}</p>
                       )}
 
-                      {editingId !== m.id && (isOwn || canDelete) && (
+                      {editingId !== m.id && (
                         <div className="message__actions">
+                          <Button
+                            type="button" variant="ghost" size="sm"
+                            onClick={() => setReplyTo(m)}
+                          >
+                            Responder
+                          </Button>
+                          {canPin && (
+                            <Button
+                              type="button" variant="ghost" size="sm"
+                              onClick={() => { void togglePinMessage(m); }}
+                            >
+                              {m.pinned_at ? "Desfijar" : "Fijar"}
+                            </Button>
+                          )}
                           {isOwn && (
                             <Button
                               type="button" variant="ghost" size="sm"
@@ -3216,21 +4382,23 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                               Editar
                             </Button>
                           )}
-                          <Button
-                            type="button" variant="ghost" size="sm"
-                            onClick={() =>
-                              setConfirm({
-                                title: "¿Borrar este mensaje?",
-                                body: "El mensaje se elimina para todos los miembros del servidor.",
-                                action: async () => {
-                                  await api.deleteMessage(m.id);
-                                  setMessages((prev) => prev.filter((p) => p.id !== m.id));
-                                },
-                              })
-                            }
-                          >
-                            Borrar
-                          </Button>
+                          {canDelete && (
+                            <Button
+                              type="button" variant="ghost" size="sm"
+                              onClick={() =>
+                                setConfirm({
+                                  title: "¿Borrar este mensaje?",
+                                  body: "El mensaje se elimina para todos los miembros del servidor.",
+                                  action: async () => {
+                                    await api.deleteMessage(m.id);
+                                    setMessages((prev) => prev.filter((p) => p.id !== m.id));
+                                  },
+                                })
+                              }
+                            >
+                              Borrar
+                            </Button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -3251,6 +4419,18 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
               </p>
             )}
 
+            {replyTo && (
+              <div className="composer__reply-bar">
+                <ReplyIcon />
+                <span>
+                  Respondiendo a <strong>{replyTo.author?.display_name ?? "Usuario"}</strong>: {replyTo.content.slice(0, 80)}
+                </span>
+                <button type="button" className="icon-btn" aria-label="Cancelar respuesta" onClick={() => setReplyTo(null)}><XIcon /></button>
+              </div>
+            )}
+            {currentChannel.slowmode_seconds && currentChannel.slowmode_seconds > 0 ? (
+              <p className="composer__slowmode">Modo lento: un mensaje cada {currentChannel.slowmode_seconds}s</p>
+            ) : null}
             <form className="composer" onSubmit={handleSend}>
               <label className="sr-only" htmlFor="composer-input">Escribir mensaje en {currentChannel.name}</label>
               <textarea
@@ -3278,7 +4458,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                 }}
                 onKeyDown={onComposerKeyDown}
               />
-              <span className="composer__count" aria-hidden="true">{draft.length}/2000</span>
+              {draft.length >= 1800 && (
+                <span className="composer__count" aria-hidden="true">{draft.length}/2000</span>
+              )}
               <Button type="submit" loading={sending} disabled={!draft.trim()}>Enviar</Button>
             </form>
           </>
@@ -3295,7 +4477,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       <aside className="members" aria-label="Miembros del servidor">
         <div className="sidebar-section-title members__title">
           <span>Miembros — {members.length}</span>
-          {canManage && (
+          {canManageRoles && (
             <Button
               type="button" variant="ghost" size="sm"
               onClick={() => { setModalError(null); setInviteModalOpen(true); }}
@@ -3313,16 +4495,19 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             })
             .map((m) => (
               <li key={m.id} className="member-row" onContextMenu={(e) => openCtxMenu(e, m)}>
-                <Avatar name={m.display_name} size="sm" src={m.avatar_url ?? undefined} />
+                <span className="avatar-wrap">
+                  <Avatar name={m.display_name} size="sm" src={m.avatar_url ?? undefined} />
+                  <StatusDot status={m.status} />
+                </span>
                 <div className="member-row__info">
                   <span className="member-row__name" style={m.name_color ? { color: m.name_color } : undefined}>
                     {m.display_name}
                     {m.id === user.id && <span className="member-row__you"> (vos)</span>}
                   </span>
                   <span className="member-row__handle">@{m.username}</span>
-                  <span className={`member-row__role member-row__role--${m.role}`}>{ROLE_LABEL[m.role]}</span>
+                  <span className={`member-row__role member-row__role--${m.role}`}>{m.role_name ?? ROLE_LABEL[m.role]}</span>
                 </div>
-                {canManage && m.id !== user.id && m.role !== "owner" && (
+                {canManageRoles && m.id !== user.id && m.role !== "owner" && (
                   <button
                     type="button"
                     className={`icon-btn${m.can_yell ? " icon-btn--active" : ""}`}
@@ -3345,7 +4530,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                     📞
                   </button>
                 )}
-                {canManage && m.id !== user.id && m.role !== "owner" && (
+                {canManageRoles && m.id !== user.id && m.role !== "owner" && (
                   <button
                     type="button"
                     className={`icon-btn${m.role === "admin" ? " icon-btn--active" : ""}`}
@@ -3357,22 +4542,24 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                     {m.role === "admin" ? "🛡️" : "👑"}
                   </button>
                 )}
-                {canManage && m.id !== user.id && (
+                {canKick && m.id !== user.id && (
                   <button
                     type="button"
                     className="icon-btn"
                     title={`Expulsar a ${m.display_name}`}
                     aria-label={`Expulsar a ${m.display_name}`}
-                    onClick={() =>
+                    onClick={() => {
+                      if (!currentServer) return;
+                      const srv = currentServer;
                       setConfirm({
                         title: `¿Expulsar a ${m.display_name}?`,
-                        body: `@${m.username} dejará de ser miembro de ${currentServer.name}.`,
+                        body: `@${m.username} dejará de ser miembro de ${srv.name}.`,
                         action: async () => {
-                          await api.removeMember(currentServer.id, m.id);
+                          await api.removeMember(srv.id, m.id);
                           setMembers((prev) => prev.filter((p) => p.id !== m.id));
                         },
-                      })
-                    }
+                      });
+                    }}
                   >
                     ✕
                   </button>
@@ -3552,6 +4739,43 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           onChange={(e) => setNewChannelTopic(e.target.value)}
           placeholder="¿De qué se habla acá?"
         />
+        <Checkbox
+          label="Canal privado"
+          description="Solo lo ven las personas elegidas abajo (y el propietario/admins)."
+          checked={newChannelPrivate}
+          onChange={(e) => setNewChannelPrivate(e.target.checked)}
+        />
+        {newChannelPrivate && (
+          <div className="channel-members-picker" aria-label="Miembros del canal privado">
+            {members.map((m) => (
+              <label key={m.id} className="channel-members-picker__item">
+                <input
+                  type="checkbox"
+                  checked={newChannelMembers.includes(m.id)}
+                  onChange={(e) =>
+                    setNewChannelMembers((prev) =>
+                      e.target.checked ? [...prev, m.id] : prev.filter((id) => id !== m.id),
+                    )
+                  }
+                />
+                <span>{m.display_name}</span>
+              </label>
+            ))}
+          </div>
+        )}
+        <Select
+          label="Modo lento (segundos entre mensajes)"
+          options={[
+            { value: "0", label: "Sin modo lento" },
+            { value: "5", label: "5 segundos" },
+            { value: "10", label: "10 segundos" },
+            { value: "30", label: "30 segundos" },
+            { value: "60", label: "60 segundos" },
+            { value: "120", label: "120 segundos" },
+          ]}
+          value={String(newChannelSlowmode)}
+          onChange={(e) => setNewChannelSlowmode(parseInt(e.target.value, 10) || 0)}
+        />
       </Modal>
 
       <Modal
@@ -3630,6 +4854,167 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           checked={renameServerPublic}
           onChange={(e) => setRenameServerPublic(e.target.checked)}
         />
+        {currentServer && currentServer.role !== "owner" && (
+          <div className="server-settings-danger">
+            <span className="server-settings-danger__title">Abandonar servidor</span>
+            <p>Dejás de ser miembro y perdés acceso a sus canales y mensajes.</p>
+            <Button
+              type="button" variant="danger" size="sm"
+              onClick={() => {
+                const srv = currentServer;
+                setRenameServerOpen(false);
+                setConfirm({
+                  title: `¿Abandonar “${srv.name}”?`,
+                  body: "Dejás de ser miembro y perdés acceso a sus canales y mensajes.",
+                  action: async () => {
+                    const remaining = servers.filter((s) => s.id !== srv.id);
+                    await api.removeMember(srv.id, user.id);
+                    setServers(remaining);
+                    setHomeOpen(false);
+                    if (selectedServerId === srv.id) setSelectedServerId(remaining[0]?.id ?? null);
+                  },
+                });
+              }}
+            >
+              Abandonar servidor
+            </Button>
+          </div>
+        )}
+
+        {currentServer && canManageRoles && (
+          <>
+            <span className="profile-field-label">Roles a medida</span>
+            {serverRoles.map((r) => (
+              <div key={r.id} className="role-row">
+                <span className="role-row__name" style={r.color ? { color: r.color } : undefined}>{r.name}</span>
+                <span className="role-row__perms">
+                  {PERM_DEFS.filter((d) => (r.permissions & d.bit) !== 0).map((d) => d.label).join(" · ") || "sin permisos"}
+                </span>
+                <Button type="button" variant="ghost" size="sm" onClick={() => { setEditingRoleId(r.id); setRoleName(r.name); setRolePerms(r.permissions); }}>
+                  Editar
+                </Button>
+                <Button type="button" variant="ghost" size="sm" onClick={() => deleteRoleById(r)}>
+                  Borrar
+                </Button>
+              </div>
+            ))}
+            <Input
+              label={editingRoleId ? "Editar rol" : "Nuevo rol"}
+              value={roleName}
+              onChange={(e) => setRoleName(e.target.value)}
+              placeholder="Ej.: Moderador"
+            />
+            <div className="perm-grid">
+              {PERM_DEFS.map((d) => (
+                <Checkbox
+                  key={d.bit}
+                  label={d.label}
+                  description={d.hint}
+                  checked={(rolePerms & d.bit) !== 0}
+                  onChange={(e) =>
+                    setRolePerms((p) => (e.target.checked ? p | d.bit : p & ~d.bit))
+                  }
+                />
+              ))}
+            </div>
+            <div className="role-form-actions">
+              <Button type="button" variant="secondary" size="sm" loading={modalLoading} disabled={!roleName.trim()} onClick={() => { void saveRoleForm(); }}>
+                {editingRoleId ? "Guardar rol" : "Crear rol"}
+              </Button>
+              {editingRoleId && (
+                <Button
+                  type="button" variant="ghost" size="sm"
+                  onClick={() => { setEditingRoleId(null); setRoleName(""); setRolePerms(PERM_DEFAULT_MEMBER); }}
+                >
+                  Cancelar edición
+                </Button>
+              )}
+            </div>
+
+            <span className="profile-field-label">Rol de cada miembro</span>
+            {members
+              .filter((m) => m.role !== "owner")
+              .map((m) => (
+                <div key={m.id} className="role-assign-row">
+                  <span>{m.display_name}</span>
+                  <Select
+                    label={`Rol de ${m.display_name}`}
+                    value={m.role_id ? `role:${m.role_id}` : m.role}
+                    onChange={(e) => { void assignMemberRole(m, e.target.value); }}
+                    options={[
+                      { value: "member", label: "Usuario" },
+                      { value: "admin", label: "Administrador" },
+                      ...serverRoles.map((r) => ({ value: `role:${r.id}`, label: r.name })),
+                    ]}
+                  />
+                </div>
+              ))}
+
+            <span className="profile-field-label">Invitaciones</span>
+            <div>
+              <Button type="button" variant="secondary" size="sm" onClick={() => { void createInviteLink(); }}>
+                Crear invitación (copia el link)
+              </Button>
+            </div>
+            {myInvites.map((inv) => (
+              <div key={inv.code} className="role-row">
+                <span className="role-row__name">/{inv.code}</span>
+                <span className="role-row__perms">
+                  Usos: {inv.uses}
+                  {inv.max_uses !== null ? `/${inv.max_uses}` : ""}
+                  {inv.expires_at ? ` · vence ${formatTime(inv.expires_at)}` : ""}
+                </span>
+                <Button
+                  type="button" variant="ghost" size="sm"
+                  onClick={() => {
+                    const link = `${window.location.origin}/?invite=${inv.code}`;
+                    void navigator.clipboard?.writeText(link).catch(() => undefined);
+                    pushToast({ title: "Invitación", text: link, durationMs: 8000 });
+                  }}
+                >
+                  Copiar
+                </Button>
+                <Button
+                  type="button" variant="ghost" size="sm"
+                  onClick={() => {
+                    if (!currentServer) return;
+                    const srvId = currentServer.id;
+                    void api.revokeInvite(srvId, inv.code).then(() => loadServerExtras(srvId)).catch(handleError);
+                  }}
+                >
+                  Revocar
+                </Button>
+              </div>
+            ))}
+          </>
+        )}
+
+        {currentServer && canBan && (
+          <>
+            <span className="profile-field-label">Baneados</span>
+            {bans.length === 0 ? (
+              <p className="modal-hint">No hay usuarios baneados.</p>
+            ) : (
+              bans.map((b) => (
+                <div key={b.user.id} className="role-row">
+                  <span className="role-row__name">{b.user.display_name}</span>
+                  <span className="role-row__perms">@{b.user.username}</span>
+                  <Button
+                    type="button" variant="ghost" size="sm"
+                    onClick={() => {
+                      if (!currentServer) return;
+                      const srvId = currentServer.id;
+                      void api.unbanMember(srvId, b.user.id).then(() => loadServerExtras(srvId)).catch(handleError);
+                    }}
+                  >
+                    Quitar baneo
+                  </Button>
+                </div>
+              ))
+            )}
+          </>
+        )}
+
         {currentServer?.role === "owner" && (
           <div className="server-settings-danger">
             <span className="server-settings-danger__title">Zona de peligro</span>
@@ -3683,6 +5068,43 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           onChange={(e) => setEditChannelTopic(e.target.value)}
           placeholder="¿De qué se habla acá?"
         />
+        <Checkbox
+          label="Canal privado"
+          description="Solo lo ven las personas elegidas abajo (y el propietario/admins)."
+          checked={editChannelPrivate}
+          onChange={(e) => setEditChannelPrivate(e.target.checked)}
+        />
+        {editChannelPrivate && (
+          <div className="channel-members-picker" aria-label="Miembros del canal privado">
+            {members.map((m) => (
+              <label key={m.id} className="channel-members-picker__item">
+                <input
+                  type="checkbox"
+                  checked={editChannelMembers.includes(m.id)}
+                  onChange={(e) =>
+                    setEditChannelMembers((prev) =>
+                      e.target.checked ? [...prev, m.id] : prev.filter((id) => id !== m.id),
+                    )
+                  }
+                />
+                <span>{m.display_name}</span>
+              </label>
+            ))}
+          </div>
+        )}
+        <Select
+          label="Modo lento (segundos entre mensajes)"
+          options={[
+            { value: "0", label: "Sin modo lento" },
+            { value: "5", label: "5 segundos" },
+            { value: "10", label: "10 segundos" },
+            { value: "30", label: "30 segundos" },
+            { value: "60", label: "60 segundos" },
+            { value: "120", label: "120 segundos" },
+          ]}
+          value={String(editChannelSlowmode)}
+          onChange={(e) => setEditChannelSlowmode(parseInt(e.target.value, 10) || 0)}
+        />
       </Modal>
 
       <Modal
@@ -3703,6 +5125,8 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                 onClick={() => {
                   setProfileName(user.display_name);
                   setProfileColor(user.name_color ?? null);
+                  setProfileStatus(user.status ?? "online");
+                  setProfileStatusText(user.status_text ?? "");
                   setModalError(null);
                   setProfileOpen(true);
                 }}
@@ -3789,6 +5213,18 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             value={audioSettings.micGain}
             onChange={(e) => setAudioSettings((s) => ({ ...s, micGain: parseFloat(e.target.value) }))}
           />
+
+          <div className="audio-settings__row">
+            <label htmlFor="audio-mic-sensitivity">Sensibilidad del micrófono</label>
+            <span>{Math.round((audioSettings.micSensitivity ?? 0.5) * 100)}%</span>
+          </div>
+          <input
+            id="audio-mic-sensitivity"
+            type="range" min={0} max={1} step={0.01}
+            value={audioSettings.micSensitivity ?? 0.5}
+            onChange={(e) => setAudioSettings((s) => ({ ...s, micSensitivity: parseFloat(e.target.value) }))}
+          />
+          <p className="modal-hint">Más sensibilidad detecta voz más baja (y más ruido de fondo, que se marca en ámbar). Bajala si tu entorno es ruidoso.</p>
 
           <div className="audio-settings__row">
             <label htmlFor="audio-remote-volume">Volumen de las voces</label>
@@ -4010,6 +5446,39 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           onChange={(e) => setProfileName(e.target.value)}
           onKeyDown={enterSubmits(() => { void submitProfile(); })}
         />
+        <Select
+          label="Estado"
+          options={[
+            { value: "online", label: "En línea" },
+            { value: "idle", label: "Ausente" },
+            { value: "dnd", label: "No molestar" },
+            { value: "invisible", label: "Invisible" },
+          ]}
+          value={profileStatus}
+          onChange={(e) => setProfileStatus(e.target.value as UserStatus)}
+        />
+        <Input
+          label="Texto de estado (opcional)"
+          value={profileStatusText}
+          onChange={(e) => setProfileStatusText(e.target.value)}
+          placeholder="Ej.: jugando, estudiando…"
+        />
+        <div>
+          <Button
+            type="button" variant="secondary" size="sm"
+            onClick={() => {
+              void api
+                .updateMyStatus(profileStatus, profileStatusText)
+                .then((updated) => {
+                  onUserUpdated?.(updated);
+                  pushToast({ title: "Estado", text: "Tu estado se actualizó.", durationMs: 5000 });
+                })
+                .catch(handleError);
+            }}
+          >
+            Guardar estado
+          </Button>
+        </div>
         <div>
           <span className="profile-field-label">Color de tu nombre</span>
           <div className="color-palette" role="radiogroup" aria-label="Color de tu nombre">
@@ -4109,6 +5578,21 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             Buscar
           </Button>
         </div>
+        <div className="discover-invite">
+          <Input
+            label="Unirme con un enlace o código"
+            value={discoverInviteCode}
+            onChange={(e) => setDiscoverInviteCode(e.target.value)}
+            onKeyDown={enterSubmits(() => { void joinWithCode(discoverInviteCode); })}
+            placeholder="Pegá el link de invitación…"
+          />
+          <Button
+            type="button" variant="secondary" loading={modalLoading} disabled={!discoverInviteCode.trim()}
+            onClick={() => { void joinWithCode(discoverInviteCode); }}
+          >
+            Unirme
+          </Button>
+        </div>
         {discoverLoading && <p className="modal-hint">Buscando servidores públicos…</p>}
         {!discoverLoading && discoverResults.length === 0 && (
           <p className="modal-hint">Sin resultados. Probá con otro nombre o dejá el buscador vacío para ver todos.</p>
@@ -4165,6 +5649,73 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             </li>
           ))}
         </ul>
+      </Modal>
+
+      <Modal
+        open={inviteJoin !== null}
+        onClose={() => setInviteJoin(null)}
+        title="Invitación a un servidor"
+        footer={
+          <>
+            <Button type="button" variant="ghost" onClick={() => setInviteJoin(null)}>Cancelar</Button>
+            <Button
+              type="button" loading={modalLoading} disabled={!inviteJoin}
+              onClick={() => {
+                if (!inviteJoin) return;
+                const code = inviteJoin.code;
+                setInviteJoin(null);
+                void joinWithCode(code);
+              }}
+            >
+              Unirme
+            </Button>
+          </>
+        }
+      >
+        {inviteJoin && (
+          <div className="discover-row">
+            <span className="discover-initials" aria-hidden="true">
+              {inviteJoin.server.icon_url ? <img src={inviteJoin.server.icon_url} alt="" /> : initials(inviteJoin.server.name)}
+            </span>
+            <div className="discover-row__info">
+              <strong>{inviteJoin.server.name}</strong>
+              <span>Te invitaron a este servidor (código {inviteJoin.code})</span>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={pinnedOpen}
+        onClose={() => setPinnedOpen(false)}
+        title={`Mensajes fijados${currentChannel ? ` · #${currentChannel.name}` : ""}`}
+        footer={
+          <Button type="button" variant="ghost" onClick={() => setPinnedOpen(false)}>Cerrar</Button>
+        }
+      >
+        {pinnedMessages.length === 0 ? (
+          <p className="modal-hint">Todavía no hay mensajes fijados en este canal.</p>
+        ) : (
+          <ul className="pinned-list">
+            {pinnedMessages.map((m) => (
+              <li key={m.id} className="pinned-item">
+                <Avatar name={m.author?.display_name ?? "?"} size="sm" src={m.author?.avatar_url ?? undefined} />
+                <div className="pinned-item__body">
+                  <strong style={m.author?.name_color ? { color: m.author.name_color } : undefined}>
+                    {m.author?.display_name ?? "Usuario"}
+                  </strong>
+                  <span className="pinned-item__time">{formatTime(m.created_at)}</span>
+                  <p className="message__content">{m.content}</p>
+                </div>
+                {canPin && (
+                  <Button type="button" variant="ghost" size="sm" onClick={() => { void togglePinMessage(m); }}>
+                    Desfijar
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
       </Modal>
 
       <Modal
@@ -4231,7 +5782,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
               <Avatar name={ctxMenu.snap.display_name} size="sm" src={ctxMenu.snap.avatar_url ?? undefined} />
               <div className="ctx-menu__head-info">
                 <strong style={ctxMenu.snap.name_color ? { color: ctxMenu.snap.name_color } : undefined}>{ctxMenu.snap.display_name}</strong>
-                <span>@{ctxMenu.snap.username}{ctxMember ? ` · ${ROLE_LABEL[ctxMember.role]}` : ""}</span>
+                <span>@{ctxMenu.snap.username}{ctxMember ? ` · ${ctxMember.role_name ?? ROLE_LABEL[ctxMember.role]}` : ""}</span>
               </div>
             </div>
             {ctxMenu.snap.id !== user.id && (
@@ -4260,19 +5811,31 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                   <span>{Math.round((userVolumes[ctxMenu.snap.id] ?? 1) * 100)}%</span>
                 </div>
                 {ctxShareKey && ctxItem("🖥️ Ver pantalla", () => {
-                  setHiddenShares((prev) => ({ ...prev, [ctxShareKey]: false }));
-                  setWatchingKey(ctxShareKey);
+                  requestWatch(ctxShareKey);
                   if (ctxVoice) setSelectedChannelId(ctxVoice.channel_id);
+                })}
+                {ctxItem(
+                  (userVolumes[ctxMenu.snap.id] ?? 1) === 0 ? "🔊 Escuchar usuario (para mí)" : "🔇 Silenciar para mí",
+                  () => toggleMuteForMe(ctxMenu.snap.id),
+                )}
+                {ctxItem("💬 Mensaje directo", () => {
+                  void openDm({
+                    id: ctxMenu.snap.id,
+                    username: ctxMenu.snap.username,
+                    display_name: ctxMenu.snap.display_name,
+                    avatar_url: ctxMenu.snap.avatar_url,
+                    name_color: ctxMenu.snap.name_color,
+                  } as User);
                 })}
                 {ctxCanMute && ctxItem(ctxMuted ? "🔊 Reactivar micrófono de usuario" : "🔇 Silenciar usuario", () => {
                   void toggleUserMute(ctxMenu.snap.id, !ctxMuted);
                 })}
                 {ctxCanModerate && ctxVoice && ctxItem("➡️ Mover de canal", () => openMoveModal(ctxVoice))}
-                {ctxCanModerate && ctxItem(
+                {ctxCanRoles && ctxItem(
                   ctxMember?.role === "admin" ? "🛡️ Quitar administrador" : "👑 Hacer administrador",
                   () => { if (ctxMember) void toggleMemberRole(ctxMember); },
                 )}
-                {ctxCanModerate && ctxItem(
+                {ctxCanRoles && ctxItem(
                   ctxMember?.can_yell ? "🗣️ Quitar permiso de yell" : "🗣️ Dar permiso de yell",
                   () => { if (ctxMember) void toggleYellGrant(ctxMember); },
                 )}
@@ -4295,6 +5858,20 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                     action: async () => {
                       await api.removeMember(currentServer.id, ctxMember.id);
                       setMembers((prev) => prev.filter((p) => p.id !== ctxMember.id));
+                    },
+                  });
+                }, { danger: true })}
+                {canBan && ctxMember && ctxMember.role !== "owner" && ctxItem("⛔ Banear del servidor", () => {
+                  if (!currentServer) return;
+                  const srv = currentServer;
+                  const target = ctxMember;
+                  setConfirm({
+                    title: `¿Banear a ${target.display_name}?`,
+                    body: `@${target.username} quedará expulsado y no podrá volver con invitaciones ni unirse de nuevo.`,
+                    action: async () => {
+                      await api.banMember(srv.id, target.id);
+                      setMembers((prev) => prev.filter((p) => p.id !== target.id));
+                      await loadServerExtras(srv.id);
                     },
                   });
                 }, { danger: true })}

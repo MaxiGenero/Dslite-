@@ -1,10 +1,10 @@
 import { readdirSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
-import { db, q } from "../db.js";
+import { areFriends, db, q } from "../db.js";
 import { authenticate, checkPassword, hashPassword, httpError, signToken } from "../auth.js";
 import { sendPasswordResetEmail } from "../mail.js";
-import { presentSelfUser, presentUser } from "../presenters.js";
+import { presentDm, presentSelfUser, presentUser } from "../presenters.js";
 import { optionalString, parseId, requireString } from "../validate.js";
 
 const USERNAME_RE = /^[a-zA-Z0-9_.-]{3,32}$/;
@@ -121,7 +121,8 @@ export function authRoutes(app, hub) {
   app.get("/users/me/friends", { preHandler: authenticate }, async (request) => {
     const rows = db.prepare(`
       SELECT f.status, f.requested_by, f.created_at,
-             u.id AS friend_id, u.username, u.display_name, u.avatar_url, u.name_color, u.created_at AS friend_created_at
+             u.id AS friend_id, u.username, u.display_name, u.avatar_url, u.name_color,
+             u.status AS friend_status, u.status_text AS friend_status_text, u.created_at AS friend_created_at
       FROM friendships f
       JOIN users u ON u.id = CASE WHEN f.user_a = ? THEN f.user_b ELSE f.user_a END
       WHERE f.user_a = ? OR f.user_b = ?
@@ -129,11 +130,49 @@ export function authRoutes(app, hub) {
     return rows.map((r) => ({
       user: presentUser({
         id: r.friend_id, username: r.username, display_name: r.display_name,
-        avatar_url: r.avatar_url, name_color: r.name_color, created_at: r.friend_created_at,
+        avatar_url: r.avatar_url, name_color: r.name_color, status: r.friend_status,
+        status_text: r.friend_status_text, created_at: r.friend_created_at,
       }),
       status: r.status,
       requested_by: r.requested_by,
+      online: hub?.isOnline ? hub.isOnline(r.friend_id) : false,
+      voice: hub?.voiceLocationOf ? hub.voiceLocationOf(r.friend_id) : null,
     }));
+  });
+
+  // Buscar usuarios para agregar como amigos (por username o nombre visible).
+  app.get("/users/search", { preHandler: authenticate }, async (request) => {
+    const term = typeof request.query.q === "string" ? request.query.q.trim().slice(0, 64) : "";
+    if (!term) return [];
+    const like = `%${term.replace(/[\\%_]/g, "\\$&")}%`;
+    const rows = db
+      .prepare(
+        `SELECT * FROM users
+         WHERE id != ? AND (username LIKE ? ESCAPE '\\' COLLATE NOCASE OR display_name LIKE ? ESCAPE '\\' COLLATE NOCASE)
+         ORDER BY username LIMIT 10`,
+      )
+      .all(request.user.id, like, like);
+    return rows.map(presentUser);
+  });
+
+  // Estado propio (online/idle/dnd/invisible) + texto de estado.
+  app.patch("/users/me/status", { preHandler: authenticate }, async (request, reply) => {
+    const allowed = ["online", "idle", "dnd", "invisible"];
+    const before = q.userById.get(request.user.id);
+    let status = before.status ?? "online";
+    let statusText = before.status_text ?? "";
+    if (request.body?.status !== undefined) {
+      if (!allowed.includes(request.body.status)) {
+        throw httpError(400, "status debe ser online, idle, dnd o invisible");
+      }
+      status = request.body.status;
+    }
+    if (request.body?.status_text !== undefined) {
+      statusText = optionalString(request.body.status_text, "status_text", { max: 64 }) ?? "";
+    }
+    db.prepare("UPDATE users SET status = ?, status_text = ? WHERE id = ?").run(status, statusText, request.user.id);
+    hub?.broadcastUserStatus?.(request.user.id, status, statusText);
+    return reply.send(presentSelfUser(q.userById.get(request.user.id)));
   });
 
   app.post("/users/:id/friend-request", { preHandler: authenticate }, async (request, reply) => {
@@ -175,6 +214,92 @@ export function authRoutes(app, hub) {
     if (!existing) throw httpError(404, "No hay una amistad con este usuario");
     db.prepare("DELETE FROM friendships WHERE user_a = ? AND user_b = ?").run(a, b);
     hub?.sendToUser(targetId, "FRIEND_REMOVED", { user_id: request.user.id });
+    return reply.code(204).send();
+  });
+
+  // ── Mensajes directos (con un amigo o alguien de un servidor en común) ─────
+  function dmPeerOr403(request, peerId) {
+    const target = q.userById.get(peerId);
+    if (!target) throw httpError(404, "Usuario no encontrado");
+    if (peerId === request.user.id) throw httpError(400, "No podés escribirte a vos mismo");
+    const shared = db
+      .prepare(
+        `SELECT 1 AS ok FROM server_members a
+         JOIN server_members b ON b.server_id = a.server_id
+         WHERE a.user_id = ? AND b.user_id = ? LIMIT 1`,
+      )
+      .get(request.user.id, peerId);
+    if (!areFriends(request.user.id, peerId) && !shared) {
+      throw httpError(403, "Solo podés escribirle a un amigo o a alguien de un servidor en común");
+    }
+    return target;
+  }
+
+  function dmRowOr404(id) {
+    const row = db.prepare("SELECT * FROM direct_messages WHERE id = ?").get(id);
+    if (!row) throw httpError(404, "Mensaje no encontrado");
+    return row;
+  }
+
+  app.get("/users/me/dm/:peerId", { preHandler: authenticate }, async (request) => {
+    const peerId = parseId(request.params.peerId, "user id");
+    dmPeerOr403(request, peerId);
+    const me = request.user.id;
+    const limit = Math.min(Math.max(parseInt(request.query.limit ?? "100", 10) || 100, 1), 200);
+    const rows = db
+      .prepare(
+        `SELECT * FROM direct_messages
+         WHERE (from_user_id = ? AND to_user_id = ?)
+            OR (from_user_id = ? AND to_user_id = ?)
+         ORDER BY id DESC LIMIT ?`,
+      )
+      .all(me, peerId, peerId, me, limit);
+    return rows.reverse().map(presentDm);
+  });
+
+  app.post("/users/me/dm/:peerId", { preHandler: authenticate }, async (request, reply) => {
+    const peerId = parseId(request.params.peerId, "user id");
+    dmPeerOr403(request, peerId);
+    const content = requireString(request.body?.content, "content", { max: 2000 });
+    let replyToId = null;
+    if (request.body?.reply_to_id !== undefined && request.body?.reply_to_id !== null) {
+      replyToId = parseId(request.body.reply_to_id, "reply_to_id");
+      const orig = db.prepare("SELECT * FROM direct_messages WHERE id = ?").get(replyToId);
+      const me = request.user.id;
+      const inPair =
+        orig &&
+        ((orig.from_user_id === me && orig.to_user_id === peerId) ||
+          (orig.from_user_id === peerId && orig.to_user_id === me));
+      if (!inPair) throw httpError(400, "El mensaje al que respondés no está en esta conversación");
+    }
+    const info = db
+      .prepare("INSERT INTO direct_messages (from_user_id, to_user_id, content, reply_to_id) VALUES (?, ?, ?, ?)")
+      .run(request.user.id, peerId, content, replyToId);
+    const message = presentDm(dmRowOr404(Number(info.lastInsertRowid)));
+    hub?.sendToUser(peerId, "DM_MESSAGE", message);
+    hub?.sendToUser(request.user.id, "DM_MESSAGE", message);
+    return reply.code(201).send(message);
+  });
+
+  app.patch("/users/me/dm/:id", { preHandler: authenticate }, async (request) => {
+    const id = parseId(request.params.id, "message id");
+    const row = dmRowOr404(id);
+    if (row.from_user_id !== request.user.id) throw httpError(403, "Solo el autor puede editar");
+    const content = requireString(request.body?.content, "content", { max: 2000 });
+    db.prepare("UPDATE direct_messages SET content = ?, edited_at = datetime('now') WHERE id = ?").run(content, id);
+    const message = presentDm(dmRowOr404(id));
+    hub?.sendToUser(row.to_user_id, "DM_MESSAGE_UPDATE", message);
+    hub?.sendToUser(row.from_user_id, "DM_MESSAGE_UPDATE", message);
+    return message;
+  });
+
+  app.delete("/users/me/dm/:id", { preHandler: authenticate }, async (request, reply) => {
+    const id = parseId(request.params.id, "message id");
+    const row = dmRowOr404(id);
+    if (row.from_user_id !== request.user.id) throw httpError(403, "Solo el autor puede borrar");
+    db.prepare("DELETE FROM direct_messages WHERE id = ?").run(id);
+    hub?.sendToUser(row.to_user_id, "DM_MESSAGE_DELETE", { id, peer_id: row.from_user_id });
+    hub?.sendToUser(row.from_user_id, "DM_MESSAGE_DELETE", { id, peer_id: row.to_user_id });
     return reply.code(204).send();
   });
 

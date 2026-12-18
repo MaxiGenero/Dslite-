@@ -564,6 +564,107 @@ assert(noUserFriend.status === 404, "usuario inexistente → 404");
 faWs.close();
 fbWs.close();
 
+console.log("18) Mensajes directos entre amigos");
+const cxU = await api("POST", "/auth/register", { body: { username: `carol_${suffix}`, email: `carol_${suffix}@test.local`, password: "password123" } });
+const dxU = await api("POST", "/auth/register", { body: { username: `dave_${suffix}`, email: `dave_${suffix}@test.local`, password: "password123" } });
+const exU = await api("POST", "/auth/register", { body: { username: `erin_${suffix}`, email: `erin_${suffix}@test.local`, password: "password123" } });
+await api("POST", `/users/${dxU.data.user.id}/friend-request`, { token: cxU.data.token, body: {} });
+await api("POST", `/users/${cxU.data.user.id}/friend-accept`, { token: dxU.data.token, body: {} });
+const dm1 = await api("POST", `/users/me/dm/${dxU.data.user.id}`, { token: cxU.data.token, body: { content: "hola por DM" } });
+assert(dm1.status === 201 && dm1.data.content === "hola por DM", "carol le manda un DM a dave");
+const dmListDave = await api("GET", `/users/me/dm/${cxU.data.user.id}`, { token: dxU.data.token });
+assert(dmListDave.data.some((m) => m.id === dm1.data.id), "dave ve el DM en su conversación");
+const dm2 = await api("POST", `/users/me/dm/${cxU.data.user.id}`, { token: dxU.data.token, body: { content: "respondiendo", reply_to_id: dm1.data.id } });
+assert(dm2.status === 201 && dm2.data.reply?.content === "hola por DM", "respuesta en DM con cita al original");
+const dmBlocked = await api("POST", `/users/me/dm/${exU.data.user.id}`, { token: cxU.data.token, body: { content: "¿quién sos?" } });
+assert(dmBlocked.status === 403, "DM a un desconocido sin servidor en común → 403");
+const dmEdit = await api("PATCH", `/users/me/dm/${dm2.data.id}`, { token: dxU.data.token, body: { content: "respondiendo (editado)" } });
+assert(dmEdit.status === 200 && dmEdit.data.edited_at, "el autor edita su DM");
+const dmDel = await api("DELETE", `/users/me/dm/${dm2.data.id}`, { token: dxU.data.token });
+assert(dmDel.status === 204, "el autor borra su DM");
+
+console.log("19) Roles a medida, canal privado, respuesta, fijado, mención, búsqueda y modo lento");
+const cxServer = await api("POST", "/servers", { token: cxU.data.token, body: { name: "Server de Carol" } });
+const cxServerId = cxServer.data.id;
+const cxChannels = await api("GET", `/servers/${cxServerId}/channels`, { token: cxU.data.token });
+const cxGeneral = cxChannels.data[0].id;
+await api("POST", `/servers/${cxServerId}/members`, { token: cxU.data.token, body: { username: `dave_${suffix}` } });
+const roleMod = await api("POST", `/servers/${cxServerId}/roles`, {
+  token: cxU.data.token,
+  body: { name: "Moderador", permissions: 1 | 2 | 4 | 16 | 32 },
+});
+assert(roleMod.status === 201 && roleMod.data.permissions === 55, "carol crea el rol Moderador (55)");
+const assign = await api("PATCH", `/servers/${cxServerId}/members/${dxU.data.user.id}/role`, {
+  token: cxU.data.token,
+  body: { role_id: roleMod.data.id },
+});
+assert(assign.status === 200 && assign.data.permissions === 55, "dave queda como Moderador (permisos 55)");
+const msgDave = await api("POST", `/channels/${cxGeneral}/messages`, {
+  token: dxU.data.token,
+  body: { content: `hola @carol_${suffix} reply test` },
+});
+assert(msgDave.status === 201 && msgDave.data.mentions.includes(cxU.data.user.id), "la mención a carol se detecta");
+const msgCarol = await api("POST", `/channels/${cxGeneral}/messages`, {
+  token: cxU.data.token,
+  body: { content: "respuesta a dave", reply_to_id: msgDave.data.id },
+});
+assert(msgCarol.status === 201 && msgCarol.data.reply?.author_id === dxU.data.user.id, "respuesta con cita al autor");
+const pinRes = await api("POST", `/messages/${msgCarol.data.id}/pin`, { token: dxU.data.token, body: { pinned: true } });
+assert(pinRes.status === 200 && pinRes.data.pinned_at, "el moderador (no admin) puede fijar");
+const pinnedList = await api("GET", `/channels/${cxGeneral}/pinned`, { token: cxU.data.token });
+assert(pinnedList.data.some((m) => m.id === msgCarol.data.id), "el fijado aparece en la lista de fijados");
+const searchRes = await api("GET", `/servers/${cxServerId}/search?q=reply%20test`, { token: cxU.data.token });
+assert(searchRes.status === 200 && searchRes.data.some((m) => m.id === msgDave.data.id), "buscar en el servidor encuentra el mensaje");
+const priv = await api("POST", `/servers/${cxServerId}/channels`, {
+  token: cxU.data.token,
+  body: { name: "secreto", type: "text", is_private: true, member_ids: [cxU.data.user.id] },
+});
+assert(priv.status === 201 && priv.data.is_private === true, "carol crea un canal privado");
+const daveChannels = await api("GET", `/servers/${cxServerId}/channels`, { token: dxU.data.token });
+assert(!daveChannels.data.some((c) => c.id === priv.data.id), "dave no ve el canal privado en su lista");
+const davePrivPost = await api("POST", `/channels/${priv.data.id}/messages`, { token: dxU.data.token, body: { content: "¿hay alguien?" } });
+assert(davePrivPost.status === 403, "dave no puede escribir en el canal privado");
+const modMsg = await api("POST", `/channels/${cxGeneral}/messages`, { token: cxU.data.token, body: { content: "mensaje borrable por moderador" } });
+const modDel = await api("DELETE", `/messages/${modMsg.data.id}`, { token: dxU.data.token });
+assert(modDel.status === 204, "el moderador borra mensajes ajenos (MANAGE_MESSAGES)");
+const fxU = await api("POST", "/auth/register", { body: { username: `frank_${suffix}`, email: `frank_${suffix}@test.local`, password: "password123" } });
+await api("POST", `/servers/${cxServerId}/members`, { token: cxU.data.token, body: { username: `frank_${suffix}` } });
+await api("PATCH", `/channels/${cxGeneral}`, { token: cxU.data.token, body: { slowmode_seconds: 30 } });
+const slow1 = await api("POST", `/channels/${cxGeneral}/messages`, { token: fxU.data.token, body: { content: "primero" } });
+assert(slow1.status === 201, "modo lento: el primer mensaje pasa");
+const slow2 = await api("POST", `/channels/${cxGeneral}/messages`, { token: fxU.data.token, body: { content: "segundo" } });
+assert(slow2.status === 429, "modo lento: el segundo seguido → 429");
+await api("PATCH", `/channels/${cxGeneral}`, { token: cxU.data.token, body: { slowmode_seconds: 0 } });
+
+console.log("20) Invites, bans y estados");
+const inv1 = await api("POST", `/servers/${cxServerId}/invites`, { token: cxU.data.token, body: { max_uses: 1 } });
+assert(inv1.status === 201 && inv1.data.code, "carol crea una invitación de 1 uso");
+const invInfo = await api("GET", `/invites/${inv1.data.code}`, { token: exU.data.token });
+assert(invInfo.status === 200 && invInfo.data.server.name === "Server de Carol", "la info del invite muestra el servidor");
+const invJoin = await api("POST", `/invites/${inv1.data.code}/join`, { token: exU.data.token, body: {} });
+assert(invJoin.status === 201 && invJoin.data.role === "member", "erin entra con el invite");
+const invReuse = await api("POST", `/invites/${inv1.data.code}/join`, { token: exU.data.token, body: {} });
+assert(invReuse.status === 410, "el invite de 1 uso se agota → 410");
+const inv2 = await api("POST", `/servers/${cxServerId}/invites`, { token: cxU.data.token, body: {} });
+const banDave = await api("POST", `/servers/${cxServerId}/members/${dxU.data.user.id}/ban`, { token: cxU.data.token, body: {} });
+assert(banDave.status === 200, "carol banea a dave");
+const daveAfterBan = await api("GET", `/servers/${cxServerId}/channels`, { token: dxU.data.token });
+assert(daveAfterBan.status === 403, "el baneado ya no es miembro");
+const bannedRejoin = await api("POST", `/invites/${inv2.data.code}/join`, { token: dxU.data.token, body: {} });
+assert(bannedRejoin.status === 403, "el baneado no puede volver con invite → 403");
+const unban = await api("DELETE", `/servers/${cxServerId}/members/${dxU.data.user.id}/ban`, { token: cxU.data.token });
+assert(unban.status === 204, "carol le quita el baneo a dave");
+const daveRejoin = await api("POST", `/invites/${inv2.data.code}/join`, { token: dxU.data.token, body: {} });
+assert(daveRejoin.status === 201, "dave vuelve con invite tras el unban");
+const statusRes = await api("PATCH", "/users/me/status", { token: cxU.data.token, body: { status: "dnd", status_text: "jugando" } });
+assert(statusRes.status === 200 && statusRes.data.status === "dnd" && statusRes.data.status_text === "jugando", "carol pone su estado en dnd");
+const membersList = await api("GET", `/servers/${cxServerId}/members`, { token: dxU.data.token });
+assert(membersList.data.find((m) => m.id === cxU.data.user.id)?.status === "dnd", "los demás ven el estado de carol");
+const userSearch = await api("GET", `/users/search?q=carol_${suffix}`, { token: dxU.data.token });
+assert(userSearch.status === 200 && userSearch.data.some((u) => u.id === cxU.data.user.id), "buscar usuarios encuentra a carol");
+const friendsPresence = await api("GET", "/users/me/friends", { token: cxU.data.token });
+assert(friendsPresence.data.some((f) => f.user.id === dxU.data.user.id && "online" in f && "voice" in f), "la lista de amigos trae presencia y voz");
+
 outWs.close();
 anaWs.close();
 ws.close();

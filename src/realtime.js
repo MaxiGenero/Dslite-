@@ -10,7 +10,16 @@
 // el mismo canal de voz. Cada pestaña/dispositivo es un client_id distinto.
 import { WebSocketServer, WebSocket } from "ws";
 import { verifyToken } from "./auth.js";
-import { db, memberRole, q, serverIdsOf } from "./db.js";
+import {
+  areFriends,
+  channelVisible,
+  db,
+  hasPerm,
+  memberRole,
+  PERMS,
+  q,
+  serverIdsOf,
+} from "./db.js";
 
 export class RealtimeHub {
   constructor() {
@@ -48,9 +57,11 @@ export class RealtimeHub {
         const cleanup = () => {
           this.leaveVoice(client);
           this.clients.delete(client);
+          this.notifyFriendsPresence(client.userId);
         };
 
         ws.send(JSON.stringify({ type: "READY", data: { user_id: payload.sub, client_id: client.clientId } }));
+        this.notifyFriendsPresence(client.userId);
         ws.on("message", (raw) => this.handleClientMessage(client, raw));
         ws.on("close", cleanup);
         ws.on("error", cleanup);
@@ -102,6 +113,92 @@ export class RealtimeHub {
     if (client.ws.readyState === WebSocket.OPEN) client.ws.send(JSON.stringify({ type, data }));
   }
 
+  // Difusión filtrada por visibilidad: en canales privados solo reciben
+  // quienes pueden ver el canal (owner/admins y miembros listados).
+  broadcastChannelEvent(channel, type, data) {
+    if (!channel) {
+      if (data?.server_id) this.broadcast(data.server_id, type, data);
+      return;
+    }
+    for (const client of this.clients) {
+      if (
+        client.serverIds.has(channel.server_id) &&
+        client.ws.readyState === WebSocket.OPEN &&
+        channelVisible(channel, client.userId)
+      ) {
+        this.send(client, type, data);
+      }
+    }
+  }
+
+  isOnline(userId) {
+    for (const client of this.clients) if (client.userId === userId) return true;
+    return false;
+  }
+
+  voiceLocationOf(userId) {
+    for (const client of this.clients) {
+      if (client.userId === userId && client.voice) {
+        const ch = q.channelById.get(client.voice.channelId);
+        const srv = q.serverById.get(client.voice.serverId);
+        return {
+          server_id: client.voice.serverId,
+          channel_id: client.voice.channelId,
+          server_name: srv?.name ?? null,
+          channel_name: ch?.name ?? null,
+        };
+      }
+    }
+    return null;
+  }
+
+  presenceOf(userId) {
+    return { user_id: userId, online: this.isOnline(userId), voice: this.voiceLocationOf(userId) };
+  }
+
+  // Avisar a los amigos (solo aceptados) de conexión/voz de este usuario.
+  notifyFriendsPresence(userId) {
+    const data = this.presenceOf(userId);
+    const friendIds = new Set(
+      db
+        .prepare(
+          `SELECT user_a, user_b FROM friendships
+           WHERE status = 'accepted' AND (user_a = ? OR user_b = ?)`,
+        )
+        .all(userId, userId)
+        .map((r) => (r.user_a === userId ? r.user_b : r.user_a)),
+    );
+    for (const client of this.clients) {
+      if (friendIds.has(client.userId)) this.send(client, "USER_PRESENCE", data);
+    }
+  }
+
+  // Estado visible (online/idle/dnd/invisible + texto) a amigos y compañeros
+  // de servidor.
+  broadcastUserStatus(userId, status, statusText) {
+    const myServers = new Set(serverIdsOf(userId));
+    const data = { user_id: userId, status, status_text: statusText };
+    for (const client of this.clients) {
+      if (client.userId === userId) continue;
+      const sharesServer = [...client.serverIds].some((id) => myServers.has(id));
+      if (sharesServer || areFriends(userId, client.userId)) {
+        this.send(client, "USER_STATUS", data);
+      }
+    }
+  }
+
+  // Saca a todas las sesiones de voz del usuario en ese servidor (kick/ban).
+  removeUserFromVoice(serverId, userId) {
+    let removed = 0;
+    for (const client of [...this.clients]) {
+      if (client.userId === userId && client.voice?.serverId === serverId) {
+        this.leaveVoice(client);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
   clientById(clientId) {
     for (const client of this.clients) if (client.clientId === clientId) return client;
     return null;
@@ -133,9 +230,14 @@ export class RealtimeHub {
     const channelId = Number(data.channel_id);
     if (serverId !== client.voice.serverId || channelId !== client.voice.channelId) return;
     client.speaking = Boolean(data.speaking);
-    this.broadcast(serverId, "SPEAKING", {
+    // level: "loud" (hablando) | "soft" (ruido de fondo bajo) | "silent".
+    const level = data.level === "soft" ? "soft" : client.speaking ? "loud" : "silent";
+    client.speakingLevel = level;
+    const channel = q.channelById.get(channelId);
+    this.broadcastChannelEvent(channel, "SPEAKING", {
       user_id: client.userId, client_id: client.clientId,
-      server_id: serverId, channel_id: channelId, speaking: client.speaking,
+      server_id: serverId, channel_id: channelId,
+      speaking: client.speaking, level,
     });
   }
 
@@ -146,7 +248,8 @@ export class RealtimeHub {
     const channel = Number.isInteger(channelId) ? q.channelById.get(channelId) : null;
     if (!channel || channel.server_id !== serverId) return;
     if (!memberRole(serverId, client.userId)) return;
-    this.broadcast(serverId, "TYPING", {
+    if (!channelVisible(channel, client.userId)) return;
+    this.broadcastChannelEvent(channel, "TYPING", {
       user_id: client.userId, client_id: client.clientId, server_id: serverId, channel_id: channelId,
     });
   }
@@ -161,6 +264,10 @@ export class RealtimeHub {
       return fail("Canal de voz no encontrado");
     }
     if (!memberRole(serverId, client.userId)) return fail("No sos miembro de este servidor");
+    if (!channelVisible(channel, client.userId)) return fail("Canal no encontrado");
+    if (!hasPerm(serverId, client.userId, PERMS.SPEAK)) {
+      return fail("Sin permiso para hablar en canales de voz en este servidor");
+    }
 
     if (client.voice && (client.voice.serverId !== serverId || client.voice.channelId !== channelId)) {
       this.leaveVoice(client);
@@ -173,7 +280,7 @@ export class RealtimeHub {
         const prev = other.voice;
         other.voice = null;
         this.send(other, "VOICE_ERROR", { message: "Tu sesión de voz se movió a otro dispositivo.", kicked: true });
-        this.broadcast(prev.serverId, "VOICE_STATE", {
+        this.broadcastChannelEvent(q.channelById.get(prev.channelId), "VOICE_STATE", {
           user_id: other.userId, client_id: other.clientId,
           server_id: prev.serverId, channel_id: prev.channelId, joined: false,
         });
@@ -185,10 +292,11 @@ export class RealtimeHub {
       .filter((c) => c !== client && c.voice?.serverId === serverId && c.voice.channelId === channelId)
       .map((c) => ({ user_id: c.userId, client_id: c.clientId }));
     this.send(client, "VOICE_PEERS", { server_id: serverId, channel_id: channelId, peers });
-    this.broadcast(serverId, "VOICE_STATE", {
+    this.broadcastChannelEvent(channel, "VOICE_STATE", {
       user_id: client.userId, client_id: client.clientId,
       server_id: serverId, channel_id: channelId, joined: true,
     });
+    this.notifyFriendsPresence(client.userId);
     // Si alguien está gritando (yell) en otro canal, se entera del nuevo usuario
     // para conectarle audio también a él.
     for (const other of this.clients) {
@@ -237,26 +345,29 @@ export class RealtimeHub {
 
   leaveVoice(client) {
     if (!client.voice) return;
+    const channel = q.channelById.get(client.voice.channelId);
     if (client.speaking) {
       client.speaking = false;
-      this.broadcast(client.voice.serverId, "SPEAKING", {
+      client.speakingLevel = "silent";
+      this.broadcastChannelEvent(channel, "SPEAKING", {
         user_id: client.userId, client_id: client.clientId,
-        server_id: client.voice.serverId, channel_id: client.voice.channelId, speaking: false,
+        server_id: client.voice.serverId, channel_id: client.voice.channelId, speaking: false, level: "silent",
       });
     }
     if (client.yelling) {
       client.yelling = false;
-      this.broadcast(client.voice.serverId, "YELL_STATE", {
+      this.broadcastChannelEvent(channel, "YELL_STATE", {
         user_id: client.userId, client_id: client.clientId,
         server_id: client.voice.serverId, channel_id: client.voice.channelId, yelling: false,
       });
     }
     const { serverId, channelId } = client.voice;
     client.voice = null;
-    this.broadcast(serverId, "VOICE_STATE", {
+    this.broadcastChannelEvent(channel, "VOICE_STATE", {
       user_id: client.userId, client_id: client.clientId,
       server_id: serverId, channel_id: channelId, joined: false,
     });
+    this.notifyFriendsPresence(client.userId);
   }
 
   // Invitación a un canal de voz: llega como notificación a las sesiones
@@ -324,11 +435,13 @@ export class RealtimeHub {
   // Mueve a un usuario (todas sus sesiones de voz en este servidor) a otro
   // canal de voz del mismo servidor. Devuelve cuántas sesiones se movieron.
   moveUserVoice(serverId, toUserId, channelId) {
+    const destChannel = q.channelById.get(channelId);
+    if (!destChannel || !channelVisible(destChannel, toUserId)) return 0;
     let moved = 0;
     for (const client of [...this.clients]) {
       if (client.userId !== toUserId || !client.voice || client.voice.serverId !== serverId) continue;
       const prev = client.voice;
-      this.broadcast(serverId, "VOICE_STATE", {
+      this.broadcastChannelEvent(q.channelById.get(prev.channelId), "VOICE_STATE", {
         user_id: client.userId, client_id: client.clientId,
         server_id: prev.serverId, channel_id: prev.channelId, joined: false,
       });
@@ -339,16 +452,17 @@ export class RealtimeHub {
         .map((c) => ({ user_id: c.userId, client_id: c.clientId }));
       this.send(client, "VOICE_MOVED", { server_id: serverId, channel_id: channelId });
       this.send(client, "VOICE_PEERS", { server_id: serverId, channel_id: channelId, peers });
-      this.broadcast(serverId, "VOICE_STATE", {
+      this.broadcastChannelEvent(destChannel, "VOICE_STATE", {
         user_id: client.userId, client_id: client.clientId,
         server_id: serverId, channel_id: channelId, joined: true,
       });
-      this.broadcast(serverId, "VOICE_MUTE_STATE", {
+      this.broadcastChannelEvent(destChannel, "VOICE_MUTE_STATE", {
         user_id: client.userId, client_id: client.clientId,
         server_id: serverId, channel_id: channelId, muted: false,
       });
       moved++;
     }
+    if (moved) this.notifyFriendsPresence(toUserId);
     return moved;
   }
 
@@ -361,7 +475,7 @@ export class RealtimeHub {
       if (client.userId !== toUserId || !client.voice || client.voice.serverId !== serverId) continue;
       client.voiceForcedMute = muted;
       this.send(client, "VOICE_FORCE_MUTE", { muted, server_id: serverId, channel_id: client.voice.channelId });
-      this.broadcast(serverId, "VOICE_MUTE_STATE", {
+      this.broadcastChannelEvent(q.channelById.get(client.voice.channelId), "VOICE_MUTE_STATE", {
         user_id: client.userId, client_id: client.clientId,
         server_id: serverId, channel_id: client.voice.channelId, muted,
       });
@@ -372,13 +486,23 @@ export class RealtimeHub {
 
   forwardSignal(client, data) {
     if (!client.voice) return;
-    if (!["offer", "answer", "ice", "yell-end"].includes(data.kind) || data.payload === undefined) return;
+    if (!["offer", "answer", "ice", "yell-end", "screen-watch"].includes(data.kind) || data.payload === undefined) return;
     const target = this.clientById(Number(data.to_client_id));
     if (!target || target === client || !target.voice) return;
     if (target.voice.serverId !== client.voice.serverId) return;
     const sameChannel = target.voice.channelId === client.voice.channelId;
     // Entre canales solo pasa señalización si alguien está gritando (yell).
     if (!sameChannel && !client.yelling && !target.yelling) return;
+    // Compartir pantalla exige SHARE_SCREEN: se corta acá cualquier oferta
+    // con pista de video de quien no tiene el permiso.
+    if (
+      data.kind === "offer" &&
+      typeof data.payload?.sdp === "string" &&
+      data.payload.sdp.includes("\r\nm=video") &&
+      !hasPerm(client.voice.serverId, client.userId, PERMS.SHARE_SCREEN)
+    ) {
+      return;
+    }
     this.send(target, "SIGNAL", {
       from_user_id: client.userId,
       from_client_id: client.clientId,

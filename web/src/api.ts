@@ -1,6 +1,8 @@
 // Cliente de la API de DSlite (ver ../README.md para el detalle de rutas).
 // En desarrollo todo va al mismo origen: Vite proxea a 127.0.0.1:3000 (vite.config.ts).
 
+export type UserStatus = "online" | "idle" | "dnd" | "invisible";
+
 export interface User {
   id: number;
   username: string;
@@ -8,7 +10,16 @@ export interface User {
   email?: string | null; // solo viene en las respuestas del propio usuario
   avatar_url?: string | null;
   name_color?: string | null;
+  status?: UserStatus;
+  status_text?: string;
   created_at?: string;
+}
+
+export interface VoiceLocation {
+  server_id: number;
+  channel_id: number;
+  server_name: string | null;
+  channel_name: string | null;
 }
 
 export type MemberRole = "owner" | "admin" | "member";
@@ -21,6 +32,7 @@ export interface Server {
   icon_url?: string | null;
   member_count?: number;
   role?: MemberRole;
+  permissions?: number;
   created_at?: string;
 }
 
@@ -31,7 +43,17 @@ export interface Channel {
   type: "text" | "voice";
   topic: string;
   position: number;
+  is_private?: boolean;
+  slowmode_seconds?: number;
+  member_ids?: number[];
   created_at?: string;
+}
+
+export interface ReplyPreview {
+  id: number;
+  content: string;
+  author_id: number;
+  author_name?: string;
 }
 
 export interface Message {
@@ -40,12 +62,51 @@ export interface Message {
   author_id: number;
   author: User | null;
   content: string;
+  reply_to_id?: number | null;
+  reply?: ReplyPreview | null;
+  pinned_at?: string | null;
+  mentions?: number[];
   created_at: string;
   edited_at: string | null;
 }
 
+export interface DmMessage {
+  id: number;
+  from_user_id: number;
+  to_user_id: number;
+  author: User | null;
+  content: string;
+  reply_to_id?: number | null;
+  reply?: ReplyPreview | null;
+  created_at: string;
+  edited_at: string | null;
+}
+
+export interface Role {
+  id: number;
+  server_id: number;
+  name: string;
+  color: string | null;
+  permissions: number;
+  created_at?: string;
+}
+
+export interface Invite {
+  code: string;
+  server_id: number;
+  created_by: number;
+  uses: number;
+  max_uses: number | null;
+  expires_at: string | null;
+  link?: string;
+  created_at?: string;
+}
+
 export interface Member extends User {
   role: MemberRole;
+  role_id?: number | null;
+  role_name?: string | null;
+  permissions?: number;
   can_yell?: boolean;
   joined_at?: string;
 }
@@ -54,6 +115,13 @@ export interface FriendEntry {
   user: User;
   status: "pending" | "accepted";
   requested_by: number;
+  online?: boolean;
+  voice?: VoiceLocation | null;
+}
+
+export interface BanEntry {
+  user: User;
+  banned_at: string;
 }
 
 export interface AuthResponse {
@@ -213,6 +281,15 @@ export const api = {
   resetPassword: (token: string, newPassword: string) =>
     request<{ ok: boolean }>("/auth/reset-password", json({ token, new_password: newPassword })),
   listFriends: () => request<FriendEntry[]>("/users/me/friends"),
+  searchUsers: (q: string) => request<User[]>(`/users/search?q=${encodeURIComponent(q)}`),
+  updateMyStatus: (status: UserStatus, statusText: string) =>
+    request<User>("/users/me/status", { method: "PATCH", body: JSON.stringify({ status, status_text: statusText }) }),
+  listDm: (peerId: number) => request<DmMessage[]>(`/users/me/dm/${peerId}`),
+  sendDm: (peerId: number, content: string, replyToId?: number | null) =>
+    request<DmMessage>(`/users/me/dm/${peerId}`, json({ content, reply_to_id: replyToId ?? null })),
+  editDm: (id: number, content: string) =>
+    request<DmMessage>(`/users/me/dm/${id}`, { method: "PATCH", body: JSON.stringify({ content }) }),
+  deleteDm: (id: number) => request<void>(`/users/me/dm/${id}`, { method: "DELETE" }),
   sendFriendRequest: (userId: number) =>
     request<{ status: string; user: User }>(`/users/${userId}/friend-request`, { method: "POST", body: "{}" }),
   acceptFriendRequest: (userId: number) =>
@@ -247,12 +324,25 @@ export const api = {
     request<Server>(`/servers/${serverId}/icon`, { method: "DELETE" }),
 
   listChannels: (serverId: number) => request<Channel[]>(`/servers/${serverId}/channels`),
-  createChannel: (serverId: number, name: string, type: "text" | "voice", topic: string) =>
-    request<Channel>(`/servers/${serverId}/channels`, json({ name, type, topic })),
+  createChannel: (
+    serverId: number,
+    name: string,
+    type: "text" | "voice",
+    topic: string,
+    opts?: { is_private?: boolean; slowmode_seconds?: number; member_ids?: number[] },
+  ) => request<Channel>(`/servers/${serverId}/channels`, json({ name, type, topic, ...(opts ?? {}) })),
   deleteChannel: (channelId: number) =>
     request<void>(`/channels/${channelId}`, { method: "DELETE" }),
-  updateChannel: (channelId: number, name: string, topic: string) =>
-    request<Channel>(`/channels/${channelId}`, { method: "PATCH", body: JSON.stringify({ name, topic }) }),
+  updateChannel: (
+    channelId: number,
+    name: string,
+    topic: string,
+    opts?: { is_private?: boolean; slowmode_seconds?: number; member_ids?: number[] },
+  ) =>
+    request<Channel>(`/channels/${channelId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name, topic, ...(opts ?? {}) }),
+    }),
 
   listMembers: (serverId: number) => request<Member[]>(`/servers/${serverId}/members`),
   inviteMember: (serverId: number, username: string) =>
@@ -267,6 +357,31 @@ export const api = {
       `/servers/${serverId}/members/${userId}/role`,
       { method: "PATCH", body: JSON.stringify({ role }) },
     ),
+  setMemberCustomRole: (serverId: number, userId: number, roleId: number | null) =>
+    request<{ server_id: number; user_id: number; role: string; role_id: number | null; permissions: number }>(
+      `/servers/${serverId}/members/${userId}/role`,
+      { method: "PATCH", body: JSON.stringify({ role_id: roleId }) },
+    ),
+  listRoles: (serverId: number) => request<Role[]>(`/servers/${serverId}/roles`),
+  createRole: (serverId: number, name: string, permissions: number, color?: string | null) =>
+    request<Role>(`/servers/${serverId}/roles`, json({ name, permissions, color: color ?? null })),
+  updateRole: (serverId: number, roleId: number, patch: { name?: string; permissions?: number; color?: string | null }) =>
+    request<Role>(`/servers/${serverId}/roles/${roleId}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  deleteRole: (serverId: number, roleId: number) =>
+    request<void>(`/servers/${serverId}/roles/${roleId}`, { method: "DELETE" }),
+  listBans: (serverId: number) => request<BanEntry[]>(`/servers/${serverId}/bans`),
+  banMember: (serverId: number, userId: number) =>
+    request<{ ok: boolean }>(`/servers/${serverId}/members/${userId}/ban`, { method: "POST", body: "{}" }),
+  unbanMember: (serverId: number, userId: number) =>
+    request<void>(`/servers/${serverId}/members/${userId}/ban`, { method: "DELETE" }),
+  createInvite: (serverId: number, opts?: { max_uses?: number | null; expires_in_hours?: number | null }) =>
+    request<Invite>(`/servers/${serverId}/invites`, json(opts ?? {})),
+  listInvites: (serverId: number) => request<Invite[]>(`/servers/${serverId}/invites`),
+  revokeInvite: (serverId: number, code: string) =>
+    request<void>(`/servers/${serverId}/invites/${code}`, { method: "DELETE" }),
+  inviteInfo: (code: string) =>
+    request<{ code: string; server: Server; uses: number; max_uses: number | null }>(`/invites/${code}`),
+  joinByInvite: (code: string) => request<Server>(`/invites/${code}/join`, { method: "POST", body: "{}" }),
   setYellPermission: (serverId: number, userId: number, canYell: boolean) =>
     request<{ server_id: number; user_id: number; can_yell: boolean }>(
       `/servers/${serverId}/members/${userId}/yell`,
@@ -279,12 +394,17 @@ export const api = {
 
   listMessages: (channelId: number, before?: number) =>
     request<Message[]>(`/channels/${channelId}/messages?limit=50${before ? `&before=${before}` : ""}`),
-  sendMessage: (channelId: number, content: string) =>
-    request<Message>(`/channels/${channelId}/messages`, json({ content })),
+  sendMessage: (channelId: number, content: string, replyToId?: number | null) =>
+    request<Message>(`/channels/${channelId}/messages`, json({ content, reply_to_id: replyToId ?? null })),
   editMessage: (messageId: number, content: string) =>
     request<Message>(`/messages/${messageId}`, { method: "PATCH", body: JSON.stringify({ content }) }),
   deleteMessage: (messageId: number) =>
     request<void>(`/messages/${messageId}`, { method: "DELETE" }),
+  setMessagePinned: (messageId: number, pinned: boolean) =>
+    request<Message>(`/messages/${messageId}/pin`, json({ pinned })),
+  listPinned: (channelId: number) => request<Message[]>(`/channels/${channelId}/pinned`),
+  searchMessages: (serverId: number, q: string) =>
+    request<Message[]>(`/servers/${serverId}/search?q=${encodeURIComponent(q)}`),
 
   /** Servidores STUN/TURN para la voz y la pantalla compartida. */
   rtcConfig: () => request<{ ice_servers: RTCIceServer[] }>("/rtc/config"),
