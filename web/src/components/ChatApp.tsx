@@ -75,7 +75,7 @@ interface Toast {
 interface AudioSettings {
   micDeviceId: string;
   outputDeviceId: string;
-  micGain: number; // 0.5 – 2 (1 = 100%)
+  micGain: number; // 0.1 – 2 (1 = 100%)
   remoteVolume: number; // 0 – 1
   echoCancellation: boolean;
   noiseSuppression: boolean;
@@ -5843,7 +5843,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           </div>
           <input
             id="audio-mic-gain"
-            type="range" min={0.5} max={2} step={0.05}
+            type="range" min={0.1} max={2} step={0.05}
             value={audioSettings.micGain}
             onChange={(e) => setAudioSettings((s) => ({ ...s, micGain: parseFloat(e.target.value) }))}
           />
