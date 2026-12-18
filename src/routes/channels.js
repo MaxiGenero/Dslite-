@@ -124,7 +124,7 @@ export function channelRoutes(app, hub) {
       db.prepare("DELETE FROM channel_members WHERE channel_id = ?").run(channel.id);
     }
     const fresh = q.channelById.get(channel.id);
-    hub.broadcast(channel.server_id, "CHANNEL_UPDATE", presentChannel(fresh));
+    hub.broadcastChannelEvent(fresh, "CHANNEL_UPDATE", presentChannel(fresh));
     return presentChannel(fresh);
   });
 
@@ -132,7 +132,7 @@ export function channelRoutes(app, hub) {
     const channel = getChannel(parseId(request.params.id, "channel id"));
     requireManageChannels(request, channel.server_id);
     db.prepare("DELETE FROM channels WHERE id = ?").run(channel.id);
-    hub.broadcast(channel.server_id, "CHANNEL_DELETE", { id: channel.id, server_id: channel.server_id });
+    hub.broadcastChannelEvent(channel, "CHANNEL_DELETE", { id: channel.id, server_id: channel.server_id });
     return reply.code(204).send();
   });
 }

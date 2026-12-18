@@ -135,7 +135,7 @@ export function authRoutes(app, hub) {
       }),
       status: r.status,
       requested_by: r.requested_by,
-      online: hub?.isOnline ? hub.isOnline(r.friend_id) : false,
+      online: hub?.isOnline ? hub.isOnline(r.friend_id) && r.friend_status !== "invisible" : false,
       voice: hub?.voiceLocationOf ? hub.voiceLocationOf(r.friend_id) : null,
     }));
   });

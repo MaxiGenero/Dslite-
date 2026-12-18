@@ -153,7 +153,9 @@ export class RealtimeHub {
   }
 
   presenceOf(userId) {
-    return { user_id: userId, online: this.isOnline(userId), voice: this.voiceLocationOf(userId) };
+    const u = q.userById.get(userId);
+    const online = this.isOnline(userId) && u?.status !== "invisible";
+    return { user_id: userId, online, voice: this.voiceLocationOf(userId) };
   }
 
   // Avisar a los amigos (solo aceptados) de conexión/voz de este usuario.
