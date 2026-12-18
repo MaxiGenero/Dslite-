@@ -65,6 +65,7 @@ function mentionsFor(channelId, content) {
        JOIN users u ON u.id = m.user_id WHERE m.server_id = ?`,
     )
     .all(channel.server_id);
+  if (/(^|\s)@everyone\b/.test(content)) return rows.map((r) => r.id);
   return rows.filter((r) => wanted.has(r.username.toLowerCase())).map((r) => r.id);
 }
 

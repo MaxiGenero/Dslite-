@@ -3,6 +3,7 @@ import { Alert, Avatar, Badge, Button, Checkbox, Input, Modal, Select, type Badg
 import {
   ApiError,
   api,
+  getServerUrl,
   getToken,
   websocketUrl,
   type BanEntry,
@@ -289,6 +290,41 @@ function LockIcon() {
   return <LineIcon><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></LineIcon>;
 }
 
+function CompassIcon() {
+  return <LineIcon><circle cx="12" cy="12" r="9" /><path d="m15.5 8.5-2 5-5 2 2-5z" /></LineIcon>;
+}
+
+function UsersIcon() {
+  return (
+    <LineIcon>
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
+    </LineIcon>
+  );
+}
+
+function PencilIcon() {
+  return <LineIcon><path d="M12 20h9" /><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" /></LineIcon>;
+}
+
+function PhoneIcon() {
+  return <LineIcon><path d="M5 4h4l2 5-2.5 1.5a12 12 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z" /></LineIcon>;
+}
+
+function MegaphoneIcon() {
+  return <LineIcon><path d="m3 11 18-6v14L3 13v-2z" /><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6" /></LineIcon>;
+}
+
+function ShieldIcon({ active = false }: { active?: boolean }) {
+  return (
+    <LineIcon>
+      <path d="M12 3l7 3v5c0 5-3.5 8.2-7 9.5C8.5 19.2 5 16 5 11V6z" />
+      {active && <path d="m9 11.5 2.2 2.2L15.5 9.5" />}
+    </LineIcon>
+  );
+}
+
 function StatusDot({ status }: { status?: UserStatus | string }) {
   const s = status ?? "online";
   return <span className={`status-dot status-dot--${s}`} aria-hidden="true" />;
@@ -422,6 +458,16 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<Message[]>([]);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [highlightId, setHighlightId] = useState<number | null>(null);
+  const [recentDmPeers, setRecentDmPeers] = useState<User[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("dslite.recentDmPeers") || "[]") as User[];
+    } catch {
+      return [];
+    }
+  });
+  const [inviteMaxUses, setInviteMaxUses] = useState("0");
+  const [inviteExpiry, setInviteExpiry] = useState("0");
   // Servidor: roles, invitaciones, bans, canal privado/modo lento
   const [serverRoles, setServerRoles] = useState<Role[]>([]);
   const [bans, setBans] = useState<BanEntry[]>([]);
@@ -533,8 +579,8 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   // llame a los toggles con el estado actual, sin re-registrar todo.
   const hotkeyActionRef = useRef<(id: string, state: string) => void>(() => undefined);
   const micAudioSeenRef = useRef<Set<string>>(new Set());
-  const voiceMicChainRef = useRef<{ stream: MediaStream; gain: GainNode } | null>(null);
-  const dmMicChainRef = useRef<{ stream: MediaStream; gain: GainNode } | null>(null);
+  const voiceMicChainRef = useRef<{ stream: MediaStream; gain: GainNode; gate: GainNode } | null>(null);
+  const dmMicChainRef = useRef<{ stream: MediaStream; gain: GainNode; gate: GainNode } | null>(null);
   const peerGainNodesRef = useRef<Map<string, { gain: GainNode; source: MediaStreamAudioSourceNode; streamId: string }>>(new Map());
   const dmGainRef = useRef<{ gain: GainNode; source: MediaStreamAudioSourceNode; streamId: string } | null>(null);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
@@ -546,6 +592,14 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     const el = dmScrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [dmMessages, dmPeer]);
+  useEffect(() => {
+    if (!highlightId) return;
+    const el = document.getElementById(`msg-${highlightId}`);
+    if (!el) return;
+    el.scrollIntoView({ block: "center" });
+    const t = setTimeout(() => setHighlightId(null), 2500);
+    return () => clearTimeout(t);
+  }, [messages, highlightId]);
   useEffect(() => { selectedChannelIdRef.current = selectedChannelId; }, [selectedChannelId]);
   useEffect(() => { voiceUsersRef.current = voiceUsers; }, [voiceUsers]);
 
@@ -661,17 +715,22 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   }
 
   // Cadena de ganancia del micrófono: lo que se transmite es el stream
-  // procesado (con el volumen elegido), no el crudo.
-  function buildMicChain(stream: MediaStream): { stream: MediaStream; gain: GainNode } {
+  // procesado (con el volumen elegido), no el crudo. El nodo gate va
+  // DESPUÉS de la ganancia (de donde cuelga el analizador): corta el ruido
+  // sin dejar ciego al detector de voz.
+  function buildMicChain(stream: MediaStream): { stream: MediaStream; gain: GainNode; gate: GainNode } {
     const ctx = (audioCtxRef.current ??= new AudioContext());
     if (ctx.state === "suspended") void ctx.resume().catch(() => undefined);
     const source = ctx.createMediaStreamSource(stream);
     const gain = ctx.createGain();
     gain.gain.value = audioSettings.micGain;
+    const gate = ctx.createGain();
+    gate.gain.value = 1;
     const dest = ctx.createMediaStreamDestination();
     source.connect(gain);
-    gain.connect(dest);
-    return { stream: dest.stream, gain };
+    gain.connect(gate);
+    gate.connect(dest);
+    return { stream: dest.stream, gain, gate };
   }
 
   async function refreshAudioDevices() {
@@ -999,6 +1058,8 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     if (screenWatchersRef.current.get(clientId)) attachScreenTracks(pc);
     // Agregar pistas dispara onnegotiationneeded: quien recién entró (initiator)
     // ofrece; el otro lado crea la conexión al recibir esa oferta.
+    // Si ya estoy compartiendo, avisale a este par recién conectado.
+    if (screenStreamRef.current) sendSignal(clientId, "screen-avail", { available: true });
     return pc;
   }
 
@@ -1952,6 +2013,23 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       } else {
         softSinceRef.current = 0;
       }
+      // Gate de ruido REAL: en micrófono abierto, el nodo gate (después del
+      // tap del analizador) solo pasa audio con voz (loud reciente). El
+      // ruido bajo y el silencio quedan en local y no se envían. En PTT o
+      // con yell activo el gate queda abierto (hablar es intencional).
+      const ctxNow = audioCtxRef.current;
+      if (ctxNow) {
+        const vGate = voiceMicChainRef.current?.gate;
+        if (vGate) {
+          const openV = !audioSettings.pttEnabled && joinedVoiceRef.current && !yellActiveRef.current ? !!next["me"] : true;
+          vGate.gain.setTargetAtTime(openV ? 1 : 0, ctxNow.currentTime, 0.02);
+        }
+        const dGate = dmMicChainRef.current?.gate;
+        if (dGate) {
+          const openD = !audioSettings.pttEnabled && dmCallRef.current ? !!next["me-dm"] : true;
+          dGate.gain.setTargetAtTime(openD ? 1 : 0, ctxNow.currentTime, 0.02);
+        }
+      }
     }, 160);
     return () => clearInterval(id);
   }, [joinedVoiceId, dmCall?.callId, audioSettings.micSensitivity]);
@@ -2179,7 +2257,13 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           }
           case "CHANNEL_UPDATE": {
             const ch = data as Channel;
-            setChannels((prev) => prev.map((c) => (c.id === ch.id ? ch : c)));
+            if (ch.server_id === selectedServerIdRef.current) {
+              setChannels((prev) =>
+                prev.some((c) => c.id === ch.id)
+                  ? prev.map((c) => (c.id === ch.id ? ch : c))
+                  : [...prev, ch].sort((a, b) => a.position - b.position || a.id - b.id),
+              );
+            }
             break;
           }
           case "CHANNEL_DELETE": {
@@ -2422,7 +2506,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           case "USER_STATUS": {
             const d = data as { user_id: number; status: UserStatus; status_text: string };
             setMembers((prev) => prev.map((m) => (m.id === d.user_id ? { ...m, status: d.status, status_text: d.status_text } : m)));
-            setFriends((prev) => prev.map((f) => (f.user.id === d.user_id ? { ...f, user: { ...f.user, status: d.status, status_text: d.status_text } } : f)));
+            setFriends((prev) => prev.map((f) => (f.user.id === d.user_id ? { ...f, online: d.status === "invisible" ? false : f.online, user: { ...f.user, status: d.status, status_text: d.status_text } } : f)));
             break;
           }
           case "USER_PRESENCE": {
@@ -2895,6 +2979,13 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   async function openDm(peer: User) {
     setHomeOpen(true);
     setDmPeer(peer);
+    setRecentDmPeers((prev) => {
+      const next = [peer, ...prev.filter((p) => p.id !== peer.id)].slice(0, 20);
+      try {
+        localStorage.setItem("dslite.recentDmPeers", JSON.stringify(next));
+      } catch { /* sin storage */ }
+      return next;
+    });
     setDmUnread((prev) => {
       if (!prev[peer.id]) return prev;
       const next = { ...prev };
@@ -2977,8 +3068,13 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   async function createInviteLink() {
     if (!currentServer) return;
     try {
-      const inv = await api.createInvite(currentServer.id);
-      const link = `${window.location.origin}/?invite=${inv.code}`;
+      const maxUses = parseInt(inviteMaxUses, 10);
+      const expiryHours = parseFloat(inviteExpiry);
+      const inv = await api.createInvite(currentServer.id, {
+        max_uses: maxUses > 0 ? maxUses : null,
+        expires_in_hours: expiryHours > 0 ? expiryHours : null,
+      });
+      const link = `${getServerUrl() || window.location.origin}/?invite=${inv.code}`;
       try { await navigator.clipboard.writeText(link); } catch { /* clipboard no disponible */ }
       pushToast({ title: "Invitación creada", text: `Link copiado: ${link}`, durationMs: 12000 });
       void loadServerExtras(currentServer.id);
@@ -3128,6 +3224,13 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     for (const u of members) byName.set(u.username.toLowerCase(), u.id);
     if (m.author) byName.set(m.author.username.toLowerCase(), m.author.id);
     return m.content.split(/(@[A-Za-z0-9_.]+)/g).map((part, i) => {
+      if (part === "@everyone") {
+        return (
+          <span key={i} className="mention">
+            {part}
+          </span>
+        );
+      }
       if (part.startsWith("@")) {
         const uid = byName.get(part.slice(1).toLowerCase());
         if (uid !== undefined && ids.has(uid)) {
@@ -3201,6 +3304,12 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const homeFriendsAccepted = friends.filter((f) => f.status === "accepted");
   const homeFriendsPendingIn = friends.filter((f) => f.status === "pending" && f.requested_by !== user.id);
   const homeFriendsPendingOut = friends.filter((f) => f.status === "pending" && f.requested_by === user.id);
+  const dmSidebarEntries: FriendEntry[] = [
+    ...homeFriendsAccepted,
+    ...recentDmPeers
+      .filter((p) => !friendMap[p.id])
+      .map((u) => ({ user: u, status: "accepted" as const, requested_by: u.id, online: u.status !== "invisible", voice: null })),
+  ];
   const ctxMember = ctxMenu ? members.find((m) => m.id === ctxMenu.snap.id) : undefined;
   const ctxVoice = ctxMenu ? voiceUsers.find((v) => v.user_id === ctxMenu.snap.id) : undefined;
   const ctxFriend = ctxMenu ? friendMap[ctxMenu.snap.id] : undefined;
@@ -3289,7 +3398,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           aria-label="Descubrir servidores públicos"
           onClick={() => { void openDiscover(); }}
         >
-          🧭
+          <CompassIcon />
         </button>
         <button
           type="button"
@@ -3298,7 +3407,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           aria-label="Abrir inicio: amigos y mensajes directos"
           onClick={() => { setHomeOpen(true); setDmPeer(null); void loadFriends(); }}
         >
-          👥
+          <UsersIcon />
           {pendingIncomingCount > 0 && (
             <span className="rail-unread" aria-label={`${pendingIncomingCount} solicitudes pendientes`}>
               {pendingIncomingCount}
@@ -3324,9 +3433,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             </div>
             <div className="sidebar-scroll">
               <ul className="dm-list">
-                {friends
-                  .filter((f) => f.status === "accepted")
-                  .map((f) => (
+                {dmSidebarEntries.map((f) => (
                     <li key={f.user.id}>
                       <button
                         type="button"
@@ -3358,7 +3465,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                     </li>
                   ))}
               </ul>
-              {friends.filter((f) => f.status === "accepted").length === 0 && (
+              {dmSidebarEntries.length === 0 && (
                 <p className="sidebar-empty">Todavía no tenés amigos.<br />Buscalos en Inicio → Agregar.</p>
               )}
             </div>
@@ -3444,7 +3551,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                       setModalError(null);
                     }}
                   >
-                    ✏️
+                    <PencilIcon />
                   </button>
                 )}
                 {canManageChannels && (
@@ -3609,6 +3716,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                         onClick={() => {
                           setHomeOpen(false);
                           setSelectedChannelId(m.channel_id);
+                          setHighlightId(m.id);
                           setSearchOpen(false);
                         }}
                       >
@@ -3903,7 +4011,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           </div>
         ) : currentChannel?.type === "voice" ? (
           <div className="voice-lobby">
-            <span className="main-empty__emoji" aria-hidden="true">🔊</span>
+            <span className="main-empty__emoji" aria-hidden="true" style={{ fontSize: "3rem" }}><SpeakerIcon /></span>
             <h2>Canal de voz: {currentChannel.name}</h2>
             <div className="voice-lobby__help-row">
               <button
@@ -3998,6 +4106,17 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                           <MonitorIcon /> Ver transmisión
                         </button>
                       )
+                    )}
+                    {!isMe && (
+                      <button
+                        type="button"
+                        className={`icon-btn${(userVolumes[v.user_id] ?? 1) === 0 ? " icon-btn--danger" : ""}`}
+                        title={(userVolumes[v.user_id] ?? 1) === 0 ? `Escuchar de nuevo a ${member?.display_name ?? "este usuario"} (para mí)` : `Silenciar a ${member?.display_name ?? "este usuario"} solo para mí`}
+                        aria-label={(userVolumes[v.user_id] ?? 1) === 0 ? `Escuchar de nuevo a ${member?.display_name ?? "este usuario"}` : `Silenciar para mí a ${member?.display_name ?? "este usuario"}`}
+                        onClick={() => toggleMuteForMe(v.user_id)}
+                      >
+                        <SpeakerIcon off={(userVolumes[v.user_id] ?? 1) === 0} />
+                      </button>
                     )}
                     {!isMe && canKick && member && !(currentServer?.role === "admin" && member.role === "owner") && (
                       <span className="voice-lobby__user-actions">
@@ -4222,8 +4341,30 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                     type="button" variant={screenStream ? "danger" : "secondary"}
                     onClick={() => { void toggleScreenShare(); }}
                   >
-                    {screenStream ? "⏹️ Dejar de compartir" : "🖥️ Compartir pantalla"}
+                    <MonitorIcon /> {screenStream ? "Dejar de compartir" : "Compartir pantalla"}
                   </Button>
+                  {screenStream && (
+                    <>
+                      <Button type="button" variant="secondary" onClick={toggleSelfScreenPause}>
+                        {screenPausedSelf ? "Reanudar pantalla" : "Pausar pantalla"}
+                      </Button>
+                      <Button type="button" variant="secondary" onClick={() => { void replaceScreenSource(); }}>
+                        Cambiar pantalla
+                      </Button>
+                      <select
+                        className="voice-stage__quality"
+                        value={screenQuality}
+                        aria-label="Calidad de la transmisión"
+                        title="Calidad de la transmisión"
+                        onChange={(e) => { void applyScreenQuality(e.target.value); }}
+                      >
+                        <option value="480p15">480p · 15fps</option>
+                        <option value="720p30">720p · 30fps</option>
+                        <option value="1080p30">1080p · 30fps</option>
+                        <option value="1080p60">1080p · 60fps</option>
+                      </select>
+                    </>
+                  )}
                   <Button type="button" variant="danger" onClick={() => leaveVoice()}>
                     Salir del canal
                   </Button>
@@ -4288,7 +4429,8 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                       </div>
                     )}
                   <article
-                    className={`message${grouped ? " message--grouped" : ""}`}
+                    id={`msg-${m.id}`}
+                    className={`message${grouped ? " message--grouped" : ""}${highlightId === m.id ? " message--highlight" : ""}`}
                     onContextMenu={(e) => {
                       if (!m.author) return;
                       if ((e.target as HTMLElement).closest(".message__head, .ds-avatar")) {
@@ -4410,7 +4552,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
 
             {typingNames.length > 0 && (
               <p className="typing-indicator" aria-live="polite">
-                ✍️{" "}
+                {" "}
                 {typingNames.length === 1
                   ? `${typingNames[0]} está escribiendo…`
                   : typingNames.length === 2
@@ -4439,7 +4581,12 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                 value={draft}
                 rows={1}
                 maxLength={2000}
-                placeholder={`Mensaje en #${currentChannel.name} (Enter para enviar)`}
+                disabled={!hasMyPerm(PERMS.SEND_MESSAGES)}
+                placeholder={
+                  hasMyPerm(PERMS.SEND_MESSAGES)
+                    ? `Mensaje en #${currentChannel.name} (Enter para enviar)`
+                    : "Sin permiso para enviar mensajes en este servidor"
+                }
                 onChange={(e) => {
                   setDraft(e.target.value);
                   const now = Date.now();
@@ -4461,7 +4608,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
               {draft.length >= 1800 && (
                 <span className="composer__count" aria-hidden="true">{draft.length}/2000</span>
               )}
-              <Button type="submit" loading={sending} disabled={!draft.trim()}>Enviar</Button>
+              <Button type="submit" loading={sending} disabled={!draft.trim() || !hasMyPerm(PERMS.SEND_MESSAGES)}>Enviar</Button>
             </form>
           </>
         ) : (
@@ -4505,7 +4652,12 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                     {m.id === user.id && <span className="member-row__you"> (vos)</span>}
                   </span>
                   <span className="member-row__handle">@{m.username}</span>
-                  <span className={`member-row__role member-row__role--${m.role}`}>{m.role_name ?? ROLE_LABEL[m.role]}</span>
+                  <span
+                    className={`member-row__role member-row__role--${m.role}`}
+                    style={m.role_color ? { color: m.role_color } : undefined}
+                  >
+                    {m.role_name ?? ROLE_LABEL[m.role]}
+                  </span>
                 </div>
                 {canManageRoles && m.id !== user.id && m.role !== "owner" && (
                   <button
@@ -4516,7 +4668,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                     aria-pressed={!!m.can_yell}
                     onClick={() => { void toggleYellGrant(m); }}
                   >
-                    🗣️
+                    <MegaphoneIcon />
                   </button>
                 )}
                 {m.id !== user.id && (
@@ -4527,7 +4679,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                     aria-label={`Llamar a ${m.display_name}`}
                     onClick={() => { void startDmCall(m); }}
                   >
-                    📞
+                    <PhoneIcon />
                   </button>
                 )}
                 {canManageRoles && m.id !== user.id && m.role !== "owner" && (
@@ -4539,7 +4691,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                     aria-pressed={m.role === "admin"}
                     onClick={() => { void toggleMemberRole(m); }}
                   >
-                    {m.role === "admin" ? "🛡️" : "👑"}
+                    <ShieldIcon active={m.role === "admin"} />
                   </button>
                 )}
                 {canKick && m.id !== user.id && (
@@ -4951,10 +5103,35 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
               ))}
 
             <span className="profile-field-label">Invitaciones</span>
-            <div>
+            <div className="role-form-actions">
               <Button type="button" variant="secondary" size="sm" onClick={() => { void createInviteLink(); }}>
                 Crear invitación (copia el link)
               </Button>
+              <select
+                className="voice-stage__quality"
+                value={inviteMaxUses}
+                aria-label="Usos máximos de la invitación"
+                title="Usos máximos de la invitación"
+                onChange={(e) => setInviteMaxUses(e.target.value)}
+              >
+                <option value="0">Usos: ilimitados</option>
+                <option value="1">1 uso</option>
+                <option value="5">5 usos</option>
+                <option value="10">10 usos</option>
+                <option value="25">25 usos</option>
+              </select>
+              <select
+                className="voice-stage__quality"
+                value={inviteExpiry}
+                aria-label="Vencimiento de la invitación"
+                title="Vencimiento de la invitación"
+                onChange={(e) => setInviteExpiry(e.target.value)}
+              >
+                <option value="0">Sin vencimiento</option>
+                <option value="1">Vence en 1 hora</option>
+                <option value="24">Vence en 1 día</option>
+                <option value="168">Vence en 7 días</option>
+              </select>
             </div>
             {myInvites.map((inv) => (
               <div key={inv.code} className="role-row">
@@ -4967,7 +5144,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                 <Button
                   type="button" variant="ghost" size="sm"
                   onClick={() => {
-                    const link = `${window.location.origin}/?invite=${inv.code}`;
+                    const link = `${getServerUrl() || window.location.origin}/?invite=${inv.code}`;
                     void navigator.clipboard?.writeText(link).catch(() => undefined);
                     pushToast({ title: "Invitación", text: link, durationMs: 8000 });
                   }}
