@@ -1,5 +1,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type CSSProperties } from "react";
-import { Alert, Avatar, Badge, Button, Checkbox, Input, Modal, Select } from "@ds/components/index.ts";
+import { Alert, Avatar, Badge, Button, Checkbox, Input, Modal, Select, Switch } from "@ds/components/index.ts";
+import { createMicGate, setMicGateParams, stopMicGate, type MicGateParams, type MicGateReport } from "../audio/micGate";
+import { MicMeter } from "./MicMeter";
 import {
   ApiError,
   api,
@@ -72,6 +74,10 @@ interface Toast {
   durationMs?: number;
 }
 
+// Perfil de entrada, como en Discord: Aislamiento de voz (filtros + gate con
+// sensibilidad automática), Estudio (audio puro) o Personalizado.
+type InputProfile = "isolation" | "studio" | "custom";
+
 interface AudioSettings {
   micDeviceId: string;
   outputDeviceId: string;
@@ -80,7 +86,9 @@ interface AudioSettings {
   echoCancellation: boolean;
   noiseSuppression: boolean;
   autoGainControl: boolean;
-  micSensitivity: number; // 0–1: sensibilidad de detección de voz/ruido propio
+  inputProfile: InputProfile;
+  autoSensitivity: boolean; // Personalizado: umbral automático según el ruido de fondo
+  sensitivityDb: number; // Personalizado: umbral manual de la detección de voz (dBFS)
   voiceJoinSound: boolean; // tonito cuando alguien entra a un canal de voz
   voiceLeaveSound: boolean; // tonito cuando alguien sale de un canal de voz
   pttEnabled: boolean; // push-to-talk en vez de micrófono abierto
@@ -99,7 +107,9 @@ const DEFAULT_AUDIO: AudioSettings = {
   echoCancellation: true,
   noiseSuppression: true,
   autoGainControl: true,
-  micSensitivity: 0.5,
+  inputProfile: "isolation",
+  autoSensitivity: true,
+  sensitivityDb: -50,
   voiceJoinSound: true,
   voiceLeaveSound: true,
   pttEnabled: false,
@@ -166,11 +176,46 @@ function loadAudioSettings(): AudioSettings {
   try {
     const raw = localStorage.getItem(AUDIO_KEY) ?? localStorage.getItem("discord-lite.audio");
     if (!raw) return DEFAULT_AUDIO;
-    return { ...DEFAULT_AUDIO, ...(JSON.parse(raw) as Partial<AudioSettings>) };
+    const saved = JSON.parse(raw) as Partial<AudioSettings>;
+    const merged = { ...DEFAULT_AUDIO, ...saved };
+    // De antes de los perfiles: si alguien había apagado un filtro, se respeta
+    // como "Personalizado" (si no, queda en Aislamiento de voz).
+    if (!saved.inputProfile && (saved.echoCancellation === false || saved.noiseSuppression === false || saved.autoGainControl === false)) {
+      merged.inputProfile = "custom";
+    }
+    return merged;
   } catch {
     return DEFAULT_AUDIO;
   }
 }
+
+const INPUT_PROFILES: { id: InputProfile; title: string; desc: string }[] = [
+  { id: "isolation", title: "Aislamiento de voz", desc: "Solo tu voz: filtra el ruido de fondo y el eco, y ajusta la sensibilidad solo." },
+  { id: "studio", title: "Estudio", desc: "Audio puro: micrófono abierto, sin filtros ni detección de voz." },
+  { id: "custom", title: "Personalizado", desc: "Elegís vos cada filtro y la sensibilidad." },
+];
+
+// Lo que realmente se usa según el perfil de entrada.
+function effectiveInput(s: AudioSettings) {
+  if (s.inputProfile === "studio") {
+    return { echoCancellation: false, noiseSuppression: false, autoGainControl: false, gate: false, auto: true, thresholdDb: s.sensitivityDb };
+  }
+  if (s.inputProfile === "custom") {
+    return { echoCancellation: s.echoCancellation, noiseSuppression: s.noiseSuppression, autoGainControl: s.autoGainControl, gate: true, auto: s.autoSensitivity, thresholdDb: s.sensitivityDb };
+  }
+  return { echoCancellation: true, noiseSuppression: true, autoGainControl: true, gate: true, auto: true, thresholdDb: s.sensitivityDb };
+}
+
+// Cadena del micrófono propio: fuente → gate (AudioWorklet) → volumen → envío.
+interface MicChain {
+  stream: MediaStream;
+  source: MediaStreamAudioSourceNode;
+  gain: GainNode;
+  gate: AudioWorkletNode | null;
+}
+
+// "Está hablando" para las voces que llegan (ya filtradas por el gate de cada uno).
+const REMOTE_VOICE_RMS = 10 ** (-45 / 20);
 
 function peerKey(userId: number, clientId: number): string {
   return `${userId}:${clientId}`;
@@ -730,8 +775,25 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const hotkeyActionRef = useRef<(id: string, state: string) => void>(() => undefined);
   const lastHotkeyRef = useRef<Map<string, number>>(new Map());
   const micAudioSeenRef = useRef<Set<string>>(new Set());
-  const voiceMicChainRef = useRef<{ stream: MediaStream; gain: GainNode; gate: GainNode } | null>(null);
-  const dmMicChainRef = useRef<{ stream: MediaStream; gain: GainNode; gate: GainNode } | null>(null);
+  const voiceMicChainRef = useRef<MicChain | null>(null);
+  const dmMicChainRef = useRef<MicChain | null>(null);
+  // Último informe del gate propio ("me" = canal de voz, "me-dm" = llamada
+  // directa, "test" = prueba de micrófono) y quién lo escucha (el medidor).
+  const micReportRef = useRef<Map<string, MicGateReport & { at: number }>>(new Map());
+  const micMeterListenersRef = useRef<Set<(r: MicGateReport) => void>>(new Set());
+  const micTestRef = useRef<{ ctx: AudioContext; stream: MediaStream; chain: MicChain } | null>(null);
+  const [micTestOn, setMicTestOn] = useState(false);
+  // Mientras se abre el micrófono de la prueba (puede haber un aviso de
+  // permiso): el botón espera y cerrar Configuración la cancela.
+  const [micTestStarting, setMicTestStarting] = useState(false);
+  const micTestStartingRef = useRef(false);
+  const micTestSeqRef = useRef(0);
+  // Sube cuando se cambia el micrófono en plena llamada: reaplica mute/PTT y el gate.
+  const [micEpoch, setMicEpoch] = useState(0);
+  const subscribeMicMeter = useCallback((fn: (r: MicGateReport) => void) => {
+    micMeterListenersRef.current.add(fn);
+    return () => { micMeterListenersRef.current.delete(fn); };
+  }, []);
   const peerGainNodesRef = useRef<Map<string, { gain: GainNode; source: MediaStreamAudioSourceNode; streamId: string }>>(new Map());
   const dmGainRef = useRef<{ gain: GainNode; source: MediaStreamAudioSourceNode; streamId: string } | null>(null);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
@@ -819,6 +881,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const thumbsOn = (!!screenStream && focusedShareKey !== "me") || visibleRemoteShares.length > 0;
   const roomCols = roomUsers.length <= 1 ? 1 : roomUsers.length <= 4 ? 2 : roomUsers.length <= 9 ? 3 : 4;
   const canPickOutput = typeof HTMLAudioElement !== "undefined" && "setSinkId" in HTMLAudioElement.prototype;
+  const inputNow = effectiveInput(audioSettings);
+  const micConstraintsKey = [audioSettings.micDeviceId, inputNow.echoCancellation, inputNow.noiseSuppression, inputNow.autoGainControl].join("|");
+  const micConstraintsRef = useRef(micConstraintsKey);
 
   const handleError = useCallback((err: unknown) => {
     if (err instanceof ApiError && err.status === 401) {
@@ -871,7 +936,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     const ctx = (audioCtxRef.current ??= new AudioContext());
     if (ctx.state === "suspended") void ctx.resume().catch(() => undefined);
     const analyser = ctx.createAnalyser();
-    analyser.fftSize = 512;
+    analyser.fftSize = 2048; // ~43 ms por lectura (antes ~10 ms: se perdía la voz entre lecturas)
     if (source instanceof MediaStream) ctx.createMediaStreamSource(source).connect(analyser);
     else source.connect(analyser);
     analysersRef.current.set(key, analyser);
@@ -882,31 +947,120 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     return navigator.mediaDevices.getUserMedia({
       audio: {
         deviceId: audioSettings.micDeviceId ? { exact: audioSettings.micDeviceId } : undefined,
-        echoCancellation: audioSettings.echoCancellation,
-        noiseSuppression: audioSettings.noiseSuppression,
-        autoGainControl: audioSettings.autoGainControl,
+        echoCancellation: inputNow.echoCancellation,
+        noiseSuppression: inputNow.noiseSuppression,
+        autoGainControl: inputNow.autoGainControl,
         channelCount: 1,
       },
     });
   }
 
-  // Cadena de ganancia del micrófono: lo que se transmite es el stream
-  // procesado (con el volumen elegido), no el crudo. El nodo gate va
-  // DESPUÉS de la ganancia (de donde cuelga el analizador): corta el ruido
-  // sin dejar ciego al detector de voz.
-  function buildMicChain(stream: MediaStream): { stream: MediaStream; gain: GainNode; gate: GainNode } {
-    const ctx = (audioCtxRef.current ??= new AudioContext());
+  // Cadena del micrófono: fuente → gate (AudioWorklet: mide la voz ANTES del
+  // volumen, en cada bloque de audio; ver audio/micGate.ts) → volumen del
+  // micrófono → lo que se transmite. Con toSpeakers (prueba de micrófono) la
+  // salida va a tus parlantes: te escuchás como te escuchan los demás.
+  async function buildMicChain(
+    stream: MediaStream,
+    reportKey: "me" | "me-dm" | "test",
+    opts: { ctx?: AudioContext; toSpeakers?: boolean } = {},
+  ): Promise<MicChain> {
+    const ctx = opts.ctx ?? (audioCtxRef.current ??= new AudioContext());
     if (ctx.state === "suspended") void ctx.resume().catch(() => undefined);
     const source = ctx.createMediaStreamSource(stream);
     const gain = ctx.createGain();
     gain.gain.value = audioSettings.micGain;
-    const gate = ctx.createGain();
-    gate.gain.value = 1;
+    const gate = await createMicGate(ctx, gateParamsFor(reportKey), (r) => onOwnMicReport(reportKey, r));
+    if (gate) {
+      source.connect(gate);
+      gate.connect(gain);
+    } else {
+      // Sin AudioWorklet: micrófono abierto (mejor que cortar) y el anillo
+      // sale del analizador de siempre (la prueba usa otro AudioContext: sin anillo).
+      source.connect(gain);
+      if (!opts.ctx) ensureAnalyser(reportKey, source);
+    }
+    if (opts.toSpeakers) {
+      gain.connect(ctx.destination);
+      return { stream, source, gain, gate };
+    }
     const dest = ctx.createMediaStreamDestination();
-    source.connect(gain);
-    gain.connect(gate);
-    gate.connect(dest);
-    return { stream: dest.stream, gain, gate };
+    gain.connect(dest);
+    return { stream: dest.stream, source, gain, gate };
+  }
+
+  function disposeMicChain(chain: MicChain | null) {
+    if (!chain) return;
+    chain.source.disconnect();
+    stopMicGate(chain.gate);
+    chain.gain.disconnect();
+  }
+
+  // Gate activo solo con micrófono abierto: en pulsar-para-hablar y con yell
+  // hablar es intencional (pasa todo), y el perfil Estudio no tiene gate.
+  function gateParamsFor(key: "me" | "me-dm" | "test"): MicGateParams {
+    const eff = effectiveInput(audioSettings);
+    const enabled = eff.gate && (key === "test" || (!audioSettings.pttEnabled && !(key === "me" && yellActiveRef.current)));
+    return { enabled, auto: eff.auto, thresholdDb: eff.thresholdDb };
+  }
+
+  function onOwnMicReport(key: string, r: MicGateReport) {
+    micReportRef.current.set(key, { ...r, at: Date.now() });
+    // El medidor muestra la prueba si está corriendo; si no, la llamada.
+    if ((key === "test") === !!micTestRef.current) micMeterListenersRef.current.forEach((fn) => fn(r));
+  }
+
+  // Prueba de micrófono (Configuración → Voz): misma cadena que en una
+  // llamada, pero a tus parlantes, en un AudioContext aparte.
+  async function startMicTest() {
+    if (micTestRef.current || micTestStartingRef.current) return;
+    const seq = ++micTestSeqRef.current;
+    const cancelled = () => seq !== micTestSeqRef.current;
+    micTestStartingRef.current = true;
+    setMicTestStarting(true);
+    let stream: MediaStream | null = null;
+    let ctx: AudioContext | null = null;
+    try {
+      stream = await acquireMic();
+      if (cancelled()) return;
+      ctx = new AudioContext();
+      const setSink = (ctx as AudioContext & { setSinkId?: (id: string) => Promise<void> }).setSinkId;
+      if (setSink && audioSettings.outputDeviceId) await setSink.call(ctx, audioSettings.outputDeviceId).catch(() => undefined);
+      if (cancelled()) return;
+      const chain = await buildMicChain(stream, "test", { ctx, toSpeakers: true });
+      if (cancelled()) {
+        disposeMicChain(chain);
+        return;
+      }
+      micTestRef.current = { ctx, stream, chain };
+      stream = null; // ahora son de la prueba: no se cierran abajo
+      ctx = null;
+      setMicTestOn(true);
+      void refreshAudioDevices();
+    } catch {
+      if (!cancelled()) pushToast({ title: "Prueba de micrófono", text: "No se pudo abrir el micrófono (permiso denegado o sin dispositivo)." });
+    } finally {
+      stream?.getTracks().forEach((t) => t.stop());
+      if (ctx) void ctx.close().catch(() => undefined);
+      // Si la cancelaron, stopMicTest ya liberó el botón (y puede haber otra en camino).
+      if (!cancelled()) {
+        micTestStartingRef.current = false;
+        setMicTestStarting(false);
+      }
+    }
+  }
+
+  function stopMicTest() {
+    micTestSeqRef.current++; // cancela una prueba que todavía se está abriendo
+    micTestStartingRef.current = false;
+    setMicTestStarting(false);
+    const test = micTestRef.current;
+    if (!test) return;
+    micTestRef.current = null;
+    disposeMicChain(test.chain);
+    test.stream.getTracks().forEach((t) => t.stop());
+    void test.ctx.close().catch(() => undefined);
+    micReportRef.current.delete("test");
+    setMicTestOn(false);
   }
 
   async function refreshAudioDevices() {
@@ -946,12 +1100,62 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   }, [userVolumes]);
 
   useEffect(() => {
-    const ctx = audioCtxRef.current;
-    if (!ctx) return;
-    [voiceMicChainRef.current, dmMicChainRef.current].forEach((chain) => {
-      chain?.gain.gain.setTargetAtTime(audioSettings.micGain, ctx.currentTime, 0.03);
-    });
+    const apply = (chain: MicChain | null | undefined, ctx: BaseAudioContext | null | undefined) => {
+      if (chain && ctx) chain.gain.gain.setTargetAtTime(audioSettings.micGain, ctx.currentTime, 0.03);
+    };
+    apply(voiceMicChainRef.current, audioCtxRef.current);
+    apply(dmMicChainRef.current, audioCtxRef.current);
+    apply(micTestRef.current?.chain, micTestRef.current?.ctx);
   }, [audioSettings.micGain]);
+
+  // Perfil, sensibilidad, PTT y yell se aplican al gate en vivo.
+  useEffect(() => {
+    setMicGateParams(voiceMicChainRef.current?.gate, gateParamsFor("me"));
+    setMicGateParams(dmMicChainRef.current?.gate, gateParamsFor("me-dm"));
+    setMicGateParams(micTestRef.current?.chain?.gate, gateParamsFor("test"));
+    // gateParamsFor lee los ajustes del render actual (incluidos en deps).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [audioSettings.inputProfile, audioSettings.autoSensitivity, audioSettings.sensitivityDb, audioSettings.pttEnabled, yellActive, joinedVoiceId, dmCall?.callId, micTestOn, micEpoch]);
+
+  // Cambiar de micrófono o de perfil (filtros del navegador) en plena
+  // llamada: se pide el micrófono de nuevo y se engancha a la MISMA cadena,
+  // así la pista que reciben los demás no cambia y no hay que renegociar.
+  useEffect(() => {
+    if (micConstraintsRef.current === micConstraintsKey) return;
+    micConstraintsRef.current = micConstraintsKey;
+    void (async () => {
+      const swap = async (key: "me" | "me-dm", chain: MicChain | null, oldRaw: MediaStream | null, store: (s: MediaStream) => void) => {
+        if (!chain || !oldRaw) return;
+        let fresh: MediaStream;
+        try {
+          fresh = await acquireMic();
+        } catch {
+          pushToast({ title: "Micrófono", text: "No se pudo abrir el micrófono elegido; sigue el anterior." });
+          return;
+        }
+        const ctx = chain.source.context as AudioContext;
+        const source = ctx.createMediaStreamSource(fresh);
+        chain.source.disconnect();
+        source.connect(chain.gate ?? chain.gain);
+        chain.source = source;
+        if (!chain.gate) {
+          analysersRef.current.delete(key);
+          ensureAnalyser(key, source);
+        }
+        oldRaw.getTracks().forEach((t) => t.stop());
+        store(fresh);
+      };
+      await swap("me", voiceMicChainRef.current, localStreamRef.current, (st) => { localStreamRef.current = st; });
+      await swap("me-dm", dmMicChainRef.current, dmStreamRef.current, (st) => { dmStreamRef.current = st; });
+      if (micTestRef.current || micTestStartingRef.current) {
+        stopMicTest();
+        await startMicTest();
+      }
+      setMicEpoch((n) => n + 1);
+    })();
+    // Solo cuando cambia el micrófono o sus filtros.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [micConstraintsKey]);
 
   useEffect(() => {
     document.querySelectorAll<HTMLAudioElement>("audio[data-voice-volume]").forEach((el) => applyAudioOutput(el));
@@ -1332,6 +1536,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     setMutedPeers({});
     setSpeaking({});
     voiceMicChainRef.current = null;
+    micReportRef.current.delete("me");
     analysersRef.current.clear();
     void audioCtxRef.current?.close().catch(() => undefined);
     audioCtxRef.current = null;
@@ -1348,6 +1553,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     }
     setVoiceError(null);
     setJoiningVoice(true);
+    stopMicTest();
     try {
       if (!localStreamRef.current) {
         localStreamRef.current = await acquireMic();
@@ -1363,8 +1569,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       // Micrófono y auriculares se mantienen como los dejaste en el panel de
       // abajo (si entrás silenciado, seguís silenciado), como en Discord.
       if (localStreamRef.current) {
-        voiceMicChainRef.current = buildMicChain(localStreamRef.current);
-        ensureAnalyser("me", voiceMicChainRef.current.gain);
+        voiceMicChainRef.current = await buildMicChain(localStreamRef.current, "me");
       }
       sendWs("VOICE_JOIN", { server_id: serverId, channel_id: channel.id });
       playTone("join");
@@ -1429,7 +1634,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     dmGainRef.current?.gain.disconnect();
     dmGainRef.current?.source.disconnect();
     dmGainRef.current = null;
+    disposeMicChain(dmMicChainRef.current);
     dmMicChainRef.current = null;
+    micReportRef.current.delete("me-dm");
     setDmRemoteStream(null);
     setDmMuted(false);
     setDmDeafened(false);
@@ -1524,9 +1731,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       return;
     }
     await loadIceServers();
+    stopMicTest();
     dmStreamRef.current = stream;
-    dmMicChainRef.current = buildMicChain(stream);
-    ensureAnalyser("me-dm", dmMicChainRef.current.gain);
+    dmMicChainRef.current = await buildMicChain(stream, "me-dm");
     const callId = `dm-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
     updateDmCall({
       callId, peerUserId: target.id, peerName: target.display_name,
@@ -1548,9 +1755,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       return;
     }
     await loadIceServers();
+    stopMicTest();
     dmStreamRef.current = stream;
-    dmMicChainRef.current = buildMicChain(stream);
-    ensureAnalyser("me-dm", dmMicChainRef.current.gain);
+    dmMicChainRef.current = await buildMicChain(stream, "me-dm");
     updateDmCall({ ...call, phase: "connecting" });
     const pc = createDmPeer(call.peerUserId, call.callId, false);
     const offer = pendingDmOfferRef.current;
@@ -1934,13 +2141,18 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       ? pttHeld && !dmDeafened
       : !dmMuted && !dmDeafened;
     dmStreamRef.current?.getAudioTracks().forEach((track) => { track.enabled = dmOn; });
-  }, [muted, forcedMute, deafened, dmMuted, dmDeafened, pttHeld, yellActive, audioSettings.pttEnabled, joinedVoiceId, dmCall?.callId]);
+  }, [muted, forcedMute, deafened, dmMuted, dmDeafened, pttHeld, yellActive, audioSettings.pttEnabled, joinedVoiceId, dmCall?.callId, micEpoch]);
 
   // Cerrar Configuración apaga "Grabar tecla": si no, la captura quedaba
   // prendida (el atajo dejaba de andar, incluso en segundo plano) y la
   // próxima tecla en cualquier lado se grababa como atajo (Borrar lo borraba).
   useEffect(() => {
-    if (!audioSettingsOpen) setCapturingKey(null);
+    if (!audioSettingsOpen) {
+      setCapturingKey(null);
+      stopMicTest();
+    }
+    // stopMicTest solo usa refs y setters estables.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [audioSettingsOpen]);
 
   // Atajos de teclado: grabar tecla (en el panel de sonido) + PTT / mute rápido.
@@ -2167,31 +2379,47 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       const ctx = audioCtxRef.current;
       if (ctx?.state === "suspended") void ctx.resume().catch(() => undefined);
       const now = Date.now();
-      // Sensibilidad: más alta = umbral más bajo (detecta voz suave y
-      // también más ruido). Nivel "soft" = ruido bajo que no llega a voz.
-      const sens = audioSettings.micSensitivity ?? 0.5;
-      const loudThresh = 0.1 - sens * 0.082;
-      const noiseThresh = loudThresh * 0.4;
       const next: Record<string, boolean> = {};
       let ownLevelNow = "silent";
+      // Los demás: nivel de lo que llega (ya filtrado por el gate de cada uno).
       analysersRef.current.forEach((analyser, key) => {
-        const data = new Uint8Array(analyser.frequencyBinCount);
-        analyser.getByteTimeDomainData(data);
+        if (key === "me" || key === "me-dm") return;
+        const data = new Float32Array(analyser.fftSize);
+        analyser.getFloatTimeDomainData(data);
         let sum = 0;
-        for (let i = 0; i < data.length; i++) {
-          const v = (data[i] - 128) / 128;
-          sum += v * v;
-        }
-        const rms = Math.sqrt(sum / data.length);
-        if (rms > loudThresh) lastSpokeRef.current.set(key, now);
+        for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
+        if (Math.sqrt(sum / data.length) > REMOTE_VOICE_RMS) lastSpokeRef.current.set(key, now);
         // Sostén de 350 ms: el anillo no parpadea entre sílabas.
         next[key] = now - (lastSpokeRef.current.get(key) ?? 0) < 350;
-        if (key === "me" || key === "me-dm") {
-          const lvl = rms >= loudThresh ? "loud" : rms >= noiseThresh ? "soft" : "silent";
-          if (lvl === "loud" || ownLevelNow === "silent") ownLevelNow = lvl;
-          else if (lvl === "soft" && ownLevelNow !== "loud") ownLevelNow = "soft";
-        }
       });
+      // Yo: lo informa el gate del micrófono (voz = sobre el umbral; "ruido"
+      // = cerca del umbral sin llegar). Sin AudioWorklet, el analizador.
+      for (const key of ["me", "me-dm"]) {
+        const rep = micReportRef.current.get(key);
+        let voice = false;
+        let soft = false;
+        if (rep && now - rep.at < 400) {
+          voice = rep.voice;
+          soft = !voice && rep.db > rep.thresholdDb - 8;
+        } else if (analysersRef.current.has(key)) {
+          const analyser = analysersRef.current.get(key)!;
+          const data = new Float32Array(analyser.fftSize);
+          analyser.getFloatTimeDomainData(data);
+          let sum = 0;
+          for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
+          const db = 10 * Math.log10(sum / data.length + 1e-12);
+          if (db > -45) lastSpokeRef.current.set(key, now);
+          voice = now - (lastSpokeRef.current.get(key) ?? 0) < 500;
+          soft = !voice && db > -53;
+        } else {
+          continue;
+        }
+        if (audioSettings.micGain <= 0) { voice = false; soft = false; }
+        next[key] = voice;
+        const lvl = voice ? "loud" : soft ? "soft" : "silent";
+        if (lvl === "loud" || ownLevelNow === "silent") ownLevelNow = lvl;
+        else if (lvl === "soft" && ownLevelNow !== "loud") ownLevelNow = "soft";
+      }
       setSpeaking((prev) => {
         const keys = Object.keys(next);
         const same = keys.length === Object.keys(prev).length && keys.every((k) => prev[k] === next[k]);
@@ -2223,26 +2451,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       } else {
         softSinceRef.current = 0;
       }
-      // Gate de ruido REAL: en micrófono abierto, el nodo gate (después del
-      // tap del analizador) solo pasa audio con voz (loud reciente). El
-      // ruido bajo y el silencio quedan en local y no se envían. En PTT o
-      // con yell activo el gate queda abierto (hablar es intencional).
-      const ctxNow = audioCtxRef.current;
-      if (ctxNow) {
-        const vGate = voiceMicChainRef.current?.gate;
-        if (vGate) {
-          const openV = !audioSettings.pttEnabled && joinedVoiceRef.current && !yellActiveRef.current ? !!next["me"] : true;
-          vGate.gain.setTargetAtTime(openV ? 1 : 0, ctxNow.currentTime, 0.02);
-        }
-        const dGate = dmMicChainRef.current?.gate;
-        if (dGate) {
-          const openD = !audioSettings.pttEnabled && dmCallRef.current ? !!next["me-dm"] : true;
-          dGate.gain.setTargetAtTime(openD ? 1 : 0, ctxNow.currentTime, 0.02);
-        }
-      }
     }, 160);
     return () => clearInterval(id);
-  }, [joinedVoiceId, dmCall?.callId, audioSettings.micSensitivity]);
+  }, [joinedVoiceId, dmCall?.callId, audioSettings.micGain]);
 
   // Sin respuesta después de 30 s: corto la llamada que esté sonando.
   useEffect(() => {
@@ -5821,70 +6032,156 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             </label>
           </div>
 
-          <span className="profile-field-label">Sonido</span>
-          <Select
-            label="Micrófono"
-            options={[
-              { value: "", label: "Predeterminado del sistema" },
-              ...audioDevices.mics.map((d, i) => ({
-                value: d.deviceId,
-                label: d.label || `Micrófono ${i + 1}`,
-              })),
-            ]}
-            defaultValue={audioSettings.micDeviceId}
-            onChange={(e) => setAudioSettings((s) => ({ ...s, micDeviceId: e.target.value }))}
-          />
-          {canPickOutput && (
+          <span className="profile-field-label">Voz</span>
+          <div className="voice-settings__grid">
             <Select
-              label="Parlantes / salida de audio"
+              label="Micrófono"
               options={[
                 { value: "", label: "Predeterminado del sistema" },
-                ...audioDevices.outputs.map((d, i) => ({
+                ...audioDevices.mics.map((d, i) => ({
                   value: d.deviceId,
-                  label: d.label || `Salida ${i + 1}`,
+                  label: d.label || `Micrófono ${i + 1}`,
                 })),
               ]}
-              defaultValue={audioSettings.outputDeviceId}
-              onChange={(e) => setAudioSettings((s) => ({ ...s, outputDeviceId: e.target.value }))}
+              defaultValue={audioSettings.micDeviceId}
+              onChange={(e) => setAudioSettings((s) => ({ ...s, micDeviceId: e.target.value }))}
             />
-          )}
-
-          <div className="audio-settings__row">
-            <label htmlFor="audio-mic-gain">Ganancia del micrófono</label>
-            <span>{Math.round(audioSettings.micGain * 100)}%</span>
+            {canPickOutput ? (
+              <Select
+                label="Parlantes"
+                options={[
+                  { value: "", label: "Predeterminado del sistema" },
+                  ...audioDevices.outputs.map((d, i) => ({
+                    value: d.deviceId,
+                    label: d.label || `Salida ${i + 1}`,
+                  })),
+                ]}
+                defaultValue={audioSettings.outputDeviceId}
+                onChange={(e) => setAudioSettings((s) => ({ ...s, outputDeviceId: e.target.value }))}
+              />
+            ) : (
+              <div aria-hidden="true" />
+            )}
+            <div className="voice-settings__slider">
+              <div className="audio-settings__row">
+                <label htmlFor="audio-mic-gain">Volumen del micrófono</label>
+                <span>{Math.round(audioSettings.micGain * 100)}%</span>
+              </div>
+              <input
+                id="audio-mic-gain"
+                type="range" min={0} max={2} step={0.05}
+                value={audioSettings.micGain}
+                onChange={(e) => setAudioSettings((s) => ({ ...s, micGain: parseFloat(e.target.value) }))}
+              />
+            </div>
+            <div className="voice-settings__slider">
+              <div className="audio-settings__row">
+                <label htmlFor="audio-remote-volume">Volumen de las voces</label>
+                <span>{Math.round(audioSettings.remoteVolume * 100)}%</span>
+              </div>
+              <input
+                id="audio-remote-volume"
+                type="range" min={0} max={1} step={0.01}
+                value={audioSettings.remoteVolume}
+                onChange={(e) => setAudioSettings((s) => ({ ...s, remoteVolume: parseFloat(e.target.value) }))}
+              />
+            </div>
           </div>
-          <input
-            id="audio-mic-gain"
-            type="range" min={0} max={2} step={0.05}
-            value={audioSettings.micGain}
-            onChange={(e) => setAudioSettings((s) => ({ ...s, micGain: parseFloat(e.target.value) }))}
-          />
           {audioSettings.micGain === 0 && (
             <p className="modal-hint">En 0% no te escucha nadie, como si estuvieras silenciado.</p>
           )}
 
-          <div className="audio-settings__row">
-            <label htmlFor="audio-mic-sensitivity">Sensibilidad del micrófono</label>
-            <span>{Math.round((audioSettings.micSensitivity ?? 0.5) * 100)}%</span>
+          <div className="mic-test">
+            <Button
+              type="button" size="sm"
+              variant={micTestOn ? "secondary" : "primary"}
+              disabled={micTestStarting}
+              onClick={() => { if (micTestOn) stopMicTest(); else void startMicTest(); }}
+            >
+              {micTestOn ? "Detener prueba" : micTestStarting ? "Abriendo micrófono…" : "Prueba de micrófono"}
+            </Button>
+            <MicMeter
+              subscribe={subscribeMicMeter}
+              gated={inputNow.gate && (micTestOn || !audioSettings.pttEnabled)}
+              active={micTestOn || joinedVoiceId !== null || dmCall !== null}
+            />
           </div>
-          <input
-            id="audio-mic-sensitivity"
-            type="range" min={0} max={1} step={0.01}
-            value={audioSettings.micSensitivity ?? 0.5}
-            onChange={(e) => setAudioSettings((s) => ({ ...s, micSensitivity: parseFloat(e.target.value) }))}
-          />
-          <p className="modal-hint">Más sensibilidad detecta voz más baja (y más ruido de fondo, que se marca en ámbar). Bajala si tu entorno es ruidoso.</p>
+          <p className="modal-hint">
+            {micTestOn
+              ? "Hablá: te escuchás tal como te escuchan los demás. Las barras de color son voz que se envía; las grises, ruido que se filtra."
+              : "Tocá la prueba y hablá: te vas a escuchar tal como te escuchan los demás (mejor con auriculares, para que no se acople)."}
+          </p>
 
-          <div className="audio-settings__row">
-            <label htmlFor="audio-remote-volume">Volumen de las voces</label>
-            <span>{Math.round(audioSettings.remoteVolume * 100)}%</span>
+          <div className="audio-settings__section" role="radiogroup" aria-labelledby="input-profile-title">
+            <span className="profile-field-label" id="input-profile-title">Perfil de entrada</span>
+            {INPUT_PROFILES.map((p) => (
+              <label key={p.id} className="audio-settings__radio audio-settings__radio--desc">
+                <input
+                  type="radio" name="input-profile"
+                  checked={audioSettings.inputProfile === p.id}
+                  onChange={() => setAudioSettings((s) => ({ ...s, inputProfile: p.id }))}
+                />
+                <span>
+                  <span className="audio-settings__radio-title">{p.title}</span>
+                  <span className="audio-settings__radio-desc">{p.desc}</span>
+                </span>
+              </label>
+            ))}
           </div>
-          <input
-            id="audio-remote-volume"
-            type="range" min={0} max={1} step={0.01}
-            value={audioSettings.remoteVolume}
-            onChange={(e) => setAudioSettings((s) => ({ ...s, remoteVolume: parseFloat(e.target.value) }))}
+
+          {audioSettings.inputProfile === "custom" && (
+            <div className="voice-settings__custom">
+              <Checkbox
+                label="Cancelación de eco"
+                description="Evita que tu voz vuelva por tus parlantes (recomendado)."
+                checked={audioSettings.echoCancellation}
+                onChange={(e) => setAudioSettings((s) => ({ ...s, echoCancellation: e.target.checked }))}
+              />
+              <Checkbox
+                label="Supresión de ruido"
+                description="Reduce ruidos de fondo (ventilador, teclado)."
+                checked={audioSettings.noiseSuppression}
+                onChange={(e) => setAudioSettings((s) => ({ ...s, noiseSuppression: e.target.checked }))}
+              />
+              <Checkbox
+                label="Ganancia automática"
+                description="Iguala tu volumen automáticamente. Desactivala si te escuchan muy bajo."
+                checked={audioSettings.autoGainControl}
+                onChange={(e) => setAudioSettings((s) => ({ ...s, autoGainControl: e.target.checked }))}
+              />
+              <Switch
+                label="Sensibilidad automática"
+                checked={audioSettings.autoSensitivity}
+                onChange={(e) => setAudioSettings((s) => ({ ...s, autoSensitivity: e.target.checked }))}
+              />
+              {!audioSettings.autoSensitivity && (
+                <div className="voice-settings__slider">
+                  <div className="audio-settings__row">
+                    <label htmlFor="audio-mic-sensitivity">Umbral de voz</label>
+                    <span>{audioSettings.sensitivityDb} dB</span>
+                  </div>
+                  <input
+                    id="audio-mic-sensitivity"
+                    type="range" min={-80} max={-10} step={1}
+                    value={audioSettings.sensitivityDb}
+                    onChange={(e) => setAudioSettings((s) => ({ ...s, sensitivityDb: parseInt(e.target.value, 10) }))}
+                  />
+                  <p className="modal-hint">Lo que pase la marca del medidor se envía; lo de abajo se filtra como ruido. Hablá normal y dejala justo debajo de las barras de tu voz.</p>
+                </div>
+              )}
+            </div>
+          )}
+
+          <Switch
+            label="Pulsar para hablar"
+            checked={audioSettings.pttEnabled}
+            onChange={(e) => setAudioSettings((s) => ({ ...s, pttEnabled: e.target.checked }))}
           />
+          <p className="modal-hint">
+            {audioSettings.pttEnabled
+              ? "Solo se te escucha mientras mantenés apretada la tecla de pulsar para hablar (abajo)."
+              : "Micrófono abierto: se te escucha cuando hablás y no estás silenciado."}
+          </p>
 
           <Checkbox
             label="Sonido al entrar a un canal de voz"
@@ -5907,45 +6204,6 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           >
             🔊 Probar sonidos
           </Button>
-
-          <Checkbox
-            label="Cancelación de eco"
-            description="Evita que tu voz vuelva por tus parlantes (recomendado)."
-            checked={audioSettings.echoCancellation}
-            onChange={(e) => setAudioSettings((s) => ({ ...s, echoCancellation: e.target.checked }))}
-          />
-          <Checkbox
-            label="Supresión de ruido"
-            description="Reduce ruidos de fondo (ventilador, teclado)."
-            checked={audioSettings.noiseSuppression}
-            onChange={(e) => setAudioSettings((s) => ({ ...s, noiseSuppression: e.target.checked }))}
-          />
-          <Checkbox
-            label="Ganancia automática"
-            description="Iguala tu volumen automáticamente. Desactivála si te escuchan muy bajo."
-            checked={audioSettings.autoGainControl}
-            onChange={(e) => setAudioSettings((s) => ({ ...s, autoGainControl: e.target.checked }))}
-          />
-
-          <div className="audio-settings__section">
-            <span className="profile-field-label">Modo de micrófono</span>
-            <label className="audio-settings__radio">
-              <input
-                type="radio" name="mic-mode"
-                checked={!audioSettings.pttEnabled}
-                onChange={() => setAudioSettings((s) => ({ ...s, pttEnabled: false }))}
-              />
-              Siempre abierto (se escucha cuando no estás silenciado)
-            </label>
-            <label className="audio-settings__radio">
-              <input
-                type="radio" name="mic-mode"
-                checked={audioSettings.pttEnabled}
-                onChange={() => setAudioSettings((s) => ({ ...s, pttEnabled: true }))}
-              />
-              Pulsar para hablar (push-to-talk)
-            </label>
-          </div>
 
           <p className="modal-hint">
             Las teclas asignadas funcionan en DSlite y en otras aplicaciones mientras dure la llamada: la tecla llega a la app que estás usando (escribe/actúa normal) y además dispara la acción en DSlite, como en Discord. Fuera de una llamada ninguna tecla queda interceptada.

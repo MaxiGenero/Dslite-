@@ -2578,3 +2578,67 @@ button.voice-users__live:hover { filter: brightness(1.12); }
 @media (prefers-reduced-motion: reduce) {
   .sidebar-header__menu .state-icon { transition: none; }
 }
+
+/* ── Configuración → Voz (al estilo de Discord) ─────────────────────────── */
+.voice-settings__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--ds-space-3) var(--ds-space-4);
+  align-items: end;
+}
+@media (max-width: 560px) {
+  .voice-settings__grid { grid-template-columns: minmax(0, 1fr); }
+}
+.voice-settings__slider { display: flex; flex-direction: column; gap: var(--ds-space-1); min-width: 0; }
+/* El margen negativo de .audio-settings subía el deslizador sobre su etiqueta (y el anillo de foco la tapaba). */
+.voice-settings__slider input[type="range"] { margin-top: 0; }
+.voice-settings__custom {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ds-space-2);
+  padding-left: var(--ds-space-4);
+  border-left: var(--ds-border-width) solid var(--ds-color-divider);
+}
+.audio-settings__radio--desc { align-items: flex-start; }
+.audio-settings__radio--desc input { margin-top: 3px; flex-shrink: 0; }
+.audio-settings__radio-title { display: block; color: var(--ds-color-text-primary); }
+.audio-settings__radio-desc { display: block; color: var(--ds-color-text-muted); font-size: var(--ds-font-size-xs); }
+
+.mic-test { display: flex; align-items: center; gap: var(--ds-space-3); }
+.mic-test > button { flex-shrink: 0; }
+.mic-meter {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
+}
+.mic-meter__bar {
+  flex: 1;
+  min-width: 2px;
+  border-radius: 1px;
+  background: var(--ds-color-border);
+  transition: background-color 60ms linear;
+}
+.mic-meter--idle .mic-meter__bar { opacity: 0.5; }
+.mic-meter__bar--send { background: var(--ds-color-success); }
+.mic-meter__bar--filtered { background: var(--ds-color-text-muted); }
+.mic-meter__mark {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--ds-color-text-primary);
+  pointer-events: none;
+}
+[data-theme="robrun"] .mic-meter__bar { border-radius: 0; }
+[data-theme="robrun"] .mic-meter__bar--send { background: #d5fe35; }
+[data-theme="robrun"] .mic-meter__bar--filtered { background: #6b6b68; }
+[data-theme="robrun"] .mic-meter__mark { background: #ff0076; }
+@media (prefers-reduced-motion: reduce) {
+  .mic-meter__bar { transition: none; }
+}
