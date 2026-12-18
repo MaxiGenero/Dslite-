@@ -2158,7 +2158,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       // Sensibilidad: más alta = umbral más bajo (detecta voz suave y
       // también más ruido). Nivel "soft" = ruido bajo que no llega a voz.
       const sens = audioSettings.micSensitivity ?? 0.5;
-      const loudThresh = 0.1 - sens * 0.082;
+      const loudThresh = Math.max(0.006, 0.03 - sens * 0.024); // 50% = 0.018, el umbral fijo de antes de la sensibilidad
       const noiseThresh = loudThresh * 0.4;
       const next: Record<string, boolean> = {};
       let ownLevelNow = "silent";
