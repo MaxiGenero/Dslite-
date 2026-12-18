@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type CSSProperties } from "react";
-import { Alert, Avatar, Badge, Button, Checkbox, Input, Modal, Select, type BadgeTone } from "@ds/components/index.ts";
+import { Alert, Avatar, Badge, Button, Checkbox, Input, Modal, Select } from "@ds/components/index.ts";
 import {
   ApiError,
   api,
@@ -201,7 +201,6 @@ const PERM_DEFS: { bit: number; label: string; hint: string }[] = [
 ];
 
 const ROLE_LABEL: Record<MemberRole, string> = { owner: "Propietario", admin: "Administrador", member: "Usuario" };
-const ROLE_TONE: Record<MemberRole, BadgeTone> = { owner: "brand", admin: "warning", member: "neutral" };
 const SCREEN_QUALITY_LABEL: Record<string, string> = {
   "480p15": "480p · 15 fps",
   "720p30": "720p · 30 fps",
@@ -251,7 +250,32 @@ function LineIcon({ children }: { children: ReactNode }) {
 }
 
 function HashIcon() {
-  return <LineIcon><path d="M9.5 3 7.5 21M16.5 3l-2 18M4.5 8.5h16M3.5 15.5h16" /></LineIcon>;
+  return <LineIcon><path d="M5 9h15M4 15h15M10 3 8 21M16 3l-2 18" /></LineIcon>;
+}
+
+// Canal de voz de la barra lateral (bocina de línea, como en el lienzo).
+function VoiceChannelIcon() {
+  return <LineIcon><path d="M11 5 6 9H3v6h3l5 4z" /><path d="M15.5 8.5a5 5 0 0 1 0 7" /></LineIcon>;
+}
+
+function ChevronDownIcon() {
+  return <LineIcon><path d="m6 9 6 6 6-6" /></LineIcon>;
+}
+
+function PlusIcon() {
+  return <LineIcon><path d="M12 5v14M5 12h14" /></LineIcon>;
+}
+
+function CompassIcon() {
+  return <LineIcon><circle cx="12" cy="12" r="9" /><path d="m15.5 8.5-2 5-5 2 2-5z" /></LineIcon>;
+}
+
+function PencilIcon() {
+  return <LineIcon><path d="M4 20h4L19 9l-4-4L4 16z" /><path d="m13.5 6.5 4 4" /></LineIcon>;
+}
+
+function MegaphoneIcon() {
+  return <LineIcon><path d="M3 10v4h3l8 5V5L6 10H3z" /><path d="M18 9a4 4 0 0 1 0 6" /></LineIcon>;
 }
 
 function GearIcon() {
@@ -365,6 +389,33 @@ function SlidersIcon() {
     </LineIcon>
   );
 }
+
+// Cada persona tiene siempre el mismo tono de avatar (los del lienzo Rob Run
+// primero). Sale del id, así se ve igual en todas las computadoras.
+const AVATAR_TONES = ["#3d5a35", "#5b3366", "#4a4a48", "#6b5a1e", "#2f4a66", "#6b2f3c", "#2f5a55", "#5a3f2a"];
+
+function avatarTone(userId: number | null | undefined, name: string): string {
+  const n = typeof userId === "number" && userId > 0
+    ? userId - 1
+    : [...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
+  return AVATAR_TONES[n % AVATAR_TONES.length];
+}
+
+// Avatar del DS + el tono de la persona (lo pinta el CSS del tema).
+function UserAvatar({ userId, name, src, size }: { userId?: number | null; name: string; src?: string; size?: "sm" | "md" | "lg" }) {
+  return (
+    <span className="user-avatar" style={{ "--avatar-tono": avatarTone(userId, name) } as CSSProperties}>
+      <Avatar name={name} src={src} size={size} />
+    </span>
+  );
+}
+
+const STATUS_LABEL: Record<UserStatus, string> = {
+  online: "En línea",
+  idle: "Ausente",
+  dnd: "No molestar",
+  invisible: "Invisible",
+};
 
 function StatusDot({ status }: { status?: UserStatus | string }) {
   const s = status ?? "online";
@@ -484,6 +535,9 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     try { return localStorage.getItem("dslite.membersHidden") === "1"; } catch { return false; }
   });
   const [hookStatus, setHookStatus] = useState("");
+  // Menú del servidor (la flechita de la cabecera de canales)
+  const [serverMenuOpen, setServerMenuOpen] = useState(false);
+  const serverMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   // Inicio / amigos / mensajes directos
   const [homeOpen, setHomeOpen] = useState(false);
   const [homeTab, setHomeTab] = useState<"online" | "all" | "pending" | "add">("online");
@@ -627,6 +681,12 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const serverIconInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => { selectedServerIdRef.current = selectedServerId; }, [selectedServerId]);
+  // El menú del servidor se cierra al cambiar de servidor o ir al inicio,
+  // y al abrirse pone el foco en su primera opción (teclado).
+  useEffect(() => { setServerMenuOpen(false); }, [selectedServerId, homeOpen]);
+  useEffect(() => {
+    if (serverMenuOpen) document.querySelector<HTMLButtonElement>('.server-menu [role="menuitem"]')?.focus();
+  }, [serverMenuOpen]);
   useEffect(() => {
     try { localStorage.setItem("dslite.membersHidden", membersHidden ? "1" : "0"); } catch { /* sin storage */ }
   }, [membersHidden]);
@@ -1195,8 +1255,6 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     if (joinedVoiceRef.current) sendWs("VOICE_LEAVE", {});
     joinedVoiceRef.current = null;
     setJoinedVoiceId(null);
-    setMuted(false);
-    setDeafened(false);
     setForcedMute(false);
     setPttHeld(false);
     setMutedPeers({});
@@ -1230,8 +1288,8 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
 
       joinedVoiceRef.current = { serverId, channelId: channel.id };
       setJoinedVoiceId(channel.id);
-      setMuted(false);
-      setDeafened(false);
+      // Micrófono y auriculares se mantienen como los dejaste en el panel de
+      // abajo (si entrás silenciado, seguís silenciado), como en Discord.
       if (localStreamRef.current) {
         voiceMicChainRef.current = buildMicChain(localStreamRef.current);
         ensureAnalyser("me", voiceMicChainRef.current.gain);
@@ -2339,6 +2397,12 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             }
             break;
           }
+          // Amistades en vivo: así el contador del logo se actualiza solo.
+          case "FRIEND_REQUEST":
+          case "FRIEND_ACCEPTED":
+          case "FRIEND_REMOVED":
+            void loadFriends();
+            break;
           case "SERVER_MEMBER_REMOVE": {
             const d = data as { server_id: number; user_id: number };
             if (d.user_id === user.id) {
@@ -3339,6 +3403,12 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const friendMap: Record<number, FriendEntry> = Object.fromEntries(friends.map((f) => [f.user.id, f]));
   const pendingIncomingCount = friends.filter((f) => f.status === "pending" && f.requested_by !== user.id).length;
   const dmUnreadTotal = Object.values(dmUnread).reduce((sum, n) => sum + n, 0);
+  // El logo junta solicitudes de amistad y mensajes directos sin leer (como el lienzo).
+  const homeBadgeCount = dmUnreadTotal + pendingIncomingCount;
+  const homeBadgeLabel = [
+    pendingIncomingCount > 0 ? `${pendingIncomingCount} ${pendingIncomingCount === 1 ? "solicitud" : "solicitudes"}` : "",
+    dmUnreadTotal > 0 ? `${dmUnreadTotal} ${dmUnreadTotal === 1 ? "mensaje sin leer" : "mensajes sin leer"}` : "",
+  ].filter(Boolean).join(" y ");
   const homeFriendsAccepted = friends.filter((f) => f.status === "accepted");
   const homeFriendsPendingIn = friends.filter((f) => f.status === "pending" && f.requested_by !== user.id);
   const homeFriendsPendingOut = friends.filter((f) => f.status === "pending" && f.requested_by === user.id);
@@ -3372,6 +3442,217 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     : wsStatus === "connecting" ? { tone: "warning" as const, text: "● Conectando…" }
     : { tone: "danger" as const, text: "● Sin conexión" };
 
+  // ── Barra de canales (lienzo Rob Run): menú del servidor, filas y panel ────
+  function openNewChannel(kind: "text" | "voice") {
+    setModalError(null);
+    setNewChannelType(kind);
+    setNewChannelPrivate(false);
+    setNewChannelSlowmode(0);
+    setNewChannelMembers([]);
+    setChannelModalOpen(true);
+  }
+
+  function askLeaveServer() {
+    const srv = currentServer;
+    if (!srv) return;
+    setRenameServerOpen(false);
+    setConfirm({
+      title: `¿Abandonar “${srv.name}”?`,
+      body: "Dejás de ser miembro y perdés acceso a sus canales y mensajes.",
+      action: async () => {
+        const remaining = servers.filter((s) => s.id !== srv.id);
+        if (joinedVoiceRef.current?.serverId === srv.id) leaveVoice();
+        await api.removeMember(srv.id, user.id);
+        setServers(remaining);
+        setHomeOpen(false);
+        if (selectedServerId === srv.id) setSelectedServerId(remaining[0]?.id ?? null);
+      },
+    });
+  }
+
+  function closeServerMenu(returnFocus = true) {
+    setServerMenuOpen(false);
+    if (returnFocus) serverMenuBtnRef.current?.focus();
+  }
+
+  function serverMenuItem(label: string, icon: ReactNode, onClick: () => void, opts?: { danger?: boolean }) {
+    return (
+      <button
+        type="button"
+        role="menuitem"
+        className={`ctx-menu__item server-menu__item${opts?.danger ? " ctx-menu__item--danger" : ""}`}
+        onClick={() => { closeServerMenu(false); onClick(); }}
+      >
+        {icon}
+        <span>{label}</span>
+      </button>
+    );
+  }
+
+  // Flechas/Inicio/Fin recorren el menú; Escape lo cierra y vuelve a la flechita.
+  function onServerMenuKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+    const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+    const at = items.indexOf(document.activeElement as HTMLButtonElement);
+    let next = -1;
+    if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); closeServerMenu(); return; }
+    if (e.key === "ArrowDown") next = at < 0 ? 0 : (at + 1) % items.length;
+    else if (e.key === "ArrowUp") next = at <= 0 ? items.length - 1 : at - 1;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = items.length - 1;
+    if (next >= 0) { e.preventDefault(); items[next]?.focus(); }
+  }
+
+  // El panel de abajo maneja la llamada directa si hay una; si no, la voz del canal.
+  const inDmCall = !!dmCall && !joinedVoiceId;
+  const panelMicOff = inDmCall ? dmMuted || dmDeafened : muted || deafened || forcedMute;
+  const panelDeafened = inDmCall ? dmDeafened : deafened;
+  const panelMicLocked = inDmCall ? dmDeafened : deafened || forcedMute;
+  const panelToggleMute = inDmCall ? toggleDmMute : toggleMute;
+  const panelToggleDeafen = inDmCall ? toggleDmDeafen : toggleDeafen;
+  const myStatus: UserStatus = (user.status as UserStatus | undefined) ?? "online";
+
+  function renderChannelRow(ch: Channel) {
+    const active = ch.id === selectedChannelId;
+    const unreadN = unread[ch.id] ?? 0;
+    const inRoom = ch.type === "voice" ? voiceUsers.filter((v) => v.channel_id === ch.id) : [];
+    return (
+      <li key={ch.id} className="channel-row-wrap">
+        <div className="channel-row-line">
+          <button
+            type="button"
+            className={`channel-row${active ? " channel-row--active" : ""}${unreadN > 0 && !active ? " channel-row--unread" : ""}`}
+            aria-current={active ? "true" : undefined}
+            onClick={() => { setSelectedChannelId(ch.id); setMobileSidebarOpen(false); }}
+            onDoubleClick={() => { if (ch.type === "voice") void joinVoice(ch); }}
+            title={ch.type === "voice" ? "Doble click para unirte al canal de voz" : undefined}
+          >
+            <span aria-hidden="true" className="channel-row__icon">{ch.type === "voice" ? <VoiceChannelIcon /> : <HashIcon />}</span>
+            <span className="channel-name">{ch.name}</span>
+            {ch.is_private && <span className="channel-private" title="Canal privado" aria-label="Canal privado"><LockIcon /></span>}
+            {unreadN > 0 && (
+              <span className="channel-unread" aria-label={`${unreadN} sin leer`}>
+                {unreadN > 99 ? "99+" : unreadN}
+              </span>
+            )}
+            {inRoom.length > 0 && (
+              <span className="channel-row__count" aria-label={`${inRoom.length} en la sala`}>{inRoom.length}</span>
+            )}
+          </button>
+          {canManageChannels && (
+            <span className="channel-row__tools">
+              <button
+                type="button"
+                className="icon-btn channel-delete"
+                title={`Editar canal ${ch.name}`}
+                aria-label={`Editar canal ${ch.name}`}
+                onClick={() => {
+                  setEditChannelTarget(ch);
+                  setEditChannelName(ch.name);
+                  setEditChannelTopic(ch.topic);
+                  setEditChannelPrivate(Boolean(ch.is_private));
+                  setEditChannelSlowmode(ch.slowmode_seconds ?? 0);
+                  setEditChannelMembers(ch.member_ids ?? []);
+                  setModalError(null);
+                }}
+              >
+                <PencilIcon />
+              </button>
+              <button
+                type="button"
+                className="icon-btn channel-delete"
+                title={`Borrar canal ${ch.name}`}
+                aria-label={`Borrar canal ${ch.name}`}
+                onClick={() =>
+                  setConfirm({
+                    title: `¿Borrar #${ch.name}?`,
+                    body: "Se eliminan el canal y todos sus mensajes. Esta acción no se puede deshacer.",
+                    action: async () => {
+                      await api.deleteChannel(ch.id);
+                      setChannels((prev) => prev.filter((c) => c.id !== ch.id));
+                      if (selectedChannelId === ch.id) { setSelectedChannelId(null); setMessages([]); }
+                      if (joinedVoiceId === ch.id) leaveVoice();
+                    },
+                  })
+                }
+              >
+                <XIcon />
+              </button>
+            </span>
+          )}
+        </div>
+        {inRoom.length > 0 && (
+          <ul className="voice-users" aria-label={`Conectados en ${ch.name}`}>
+            {inRoom.map((v) => {
+              const member = members.find((m) => m.id === v.user_id);
+              const isMe = v.client_id === myClientIdRef.current;
+              const key = peerKey(v.user_id, v.client_id);
+              const name = member?.display_name ?? member?.username ?? `Usuario ${v.user_id}`;
+              const talking = !!speaking[isMe ? "me" : key] || !!speakingUsers[key];
+              const noisy = isMe ? ownLevel === "soft" : speakingLevel[key] === "soft";
+              const sharing = isMe ? !!screenStream : !!(shareAvail[key] || remoteVideos[key]);
+              const selfDeaf = isMe ? deafened : !!peerSelf[v.client_id]?.deafened;
+              const selfMuted = isMe ? muted || forcedMute : !!peerSelf[v.client_id]?.muted;
+              const mutedForMe = !isMe && !!mutedPeers[key];
+              const yelling = isMe ? yellActive : !!yellUsers[key];
+              return (
+                <li
+                  key={v.client_id}
+                  className={`voice-users__row${talking ? " voice-users__row--speaking" : ""}${noisy ? " voice-users__row--noisy" : ""}`}
+                  onContextMenu={(e) => openCtxMenu(e, {
+                    id: v.user_id,
+                    username: member?.username ?? "",
+                    display_name: member?.display_name ?? `Usuario ${v.user_id}`,
+                    avatar_url: member?.avatar_url,
+                    name_color: member?.name_color,
+                  })}
+                >
+                  <span className={`avatar-wrap${talking ? " avatar-wrap--speaking" : ""}`}>
+                    <UserAvatar userId={v.user_id} name={name} size="sm" src={member?.avatar_url ?? undefined} />
+                  </span>
+                  <span className="voice-users__name" style={member?.name_color ? { color: member.name_color } : undefined}>
+                    {name}
+                  </span>
+                  {sharing && (
+                    isMe ? (
+                      <span className="voice-users__live" title="Estás compartiendo pantalla">VIVO</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="voice-users__live"
+                        title={`Ver la pantalla de ${name}`}
+                        aria-label={`Ver la pantalla de ${name} (en vivo)`}
+                        onClick={() => {
+                          requestWatch(key);
+                          setSelectedChannelId(v.channel_id);
+                        }}
+                      >
+                        VIVO
+                      </button>
+                    )
+                  )}
+                  {yelling && (
+                    <span className="voice-users__icon voice-users__icon--yell" role="img" aria-label="Gritando a todo el servidor" title="Gritando (yell) a todo el servidor"><MegaphoneIcon /></span>
+                  )}
+                  {noisy && (
+                    <span className="voice-users__icon voice-users__icon--noise" role="img" aria-label="Ruido de fondo" title="Ruido de fondo"><NoiseIcon /></span>
+                  )}
+                  {mutedForMe && (
+                    <span className="voice-users__icon voice-users__icon--off" role="img" aria-label="Silenciado para vos" title="Silenciado para vos"><SpeakerXIcon /></span>
+                  )}
+                  {selfDeaf ? (
+                    <span className="voice-users__icon voice-users__icon--off" role="img" aria-label="Ensordecido" title="Ensordecido"><HeadphonesIcon off /></span>
+                  ) : selfMuted ? (
+                    <span className="voice-users__icon voice-users__icon--off" role="img" aria-label="Micrófono apagado" title="Micrófono apagado"><MicLineIcon off /></span>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </li>
+    );
+  }
+
   return (
     <div className={`app-shell${membersHidden ? " app-shell--sin-miembros" : ""}`}>
       {/* ── Riel de servidores ─────────────────────────────────────────── */}
@@ -3380,17 +3661,18 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           type="button"
           className={`rail-logo rail-logo--btn${homeOpen ? " rail-logo--active" : ""}`}
           title="Inicio (amigos y mensajes directos)"
-          aria-label="Ir al inicio: amigos y mensajes directos"
+          aria-label={`Inicio: amigos y mensajes${homeBadgeLabel ? `, ${homeBadgeLabel}` : ""}`}
           aria-current={homeOpen ? "true" : undefined}
           onClick={() => { setHomeOpen(true); setDmPeer(null); void loadFriends(); }}
         >
           <img src="/logo.png" alt="" />
-          {dmUnreadTotal > 0 && (
-            <span className="rail-unread" aria-label={`${dmUnreadTotal} mensajes directos sin leer`}>
-              {dmUnreadTotal > 99 ? "99+" : dmUnreadTotal}
+          {homeBadgeCount > 0 && (
+            <span className="rail-unread rail-unread--home" aria-hidden="true">
+              {homeBadgeCount > 99 ? "99+" : homeBadgeCount}
             </span>
           )}
         </button>
+        <span className="rail-separator" aria-hidden="true" />
         {servers.map((s) => {
           const unreadCount = Object.entries(unread).reduce(
             (sum, [cid, n]) => (channelServer[Number(cid)] === s.id ? sum + n : sum), 0,
@@ -3421,30 +3703,16 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           aria-label="Crear servidor"
           onClick={() => { setModalError(null); setServerModalOpen(true); }}
         >
-          +
+          <PlusIcon />
         </button>
         <button
           type="button"
           className="rail-server rail-server--discover"
-          title="Descubrir servidores públicos"
-          aria-label="Descubrir servidores públicos"
+          title="Explorar servidores públicos"
+          aria-label="Explorar servidores"
           onClick={() => { void openDiscover(); }}
         >
-          🧭
-        </button>
-        <button
-          type="button"
-          className="rail-server"
-          title="Inicio (amigos y mensajes directos)"
-          aria-label="Abrir inicio: amigos y mensajes directos"
-          onClick={() => { setHomeOpen(true); setDmPeer(null); void loadFriends(); }}
-        >
-          👥
-          {pendingIncomingCount > 0 && (
-            <span className="rail-unread" aria-label={`${pendingIncomingCount} solicitudes pendientes`}>
-              {pendingIncomingCount}
-            </span>
-          )}
+          <CompassIcon />
         </button>
       </nav>
 
@@ -3475,7 +3743,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                         onClick={() => { void openDm(f.user); setMobileSidebarOpen(false); }}
                       >
                         <span className="avatar-wrap">
-                          <Avatar name={f.user.display_name} size="sm" src={f.user.avatar_url ?? undefined} />
+                          <UserAvatar userId={f.user.id} name={f.user.display_name} size="sm" src={f.user.avatar_url ?? undefined} />
                           <StatusDot status={f.online ? (f.user.status ?? "online") : "offline"} />
                         </span>
                         <span className="dm-list__info">
@@ -3507,189 +3775,124 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
         ) : (
           <>
         <div className="sidebar-header">
-          {currentServer && <Avatar name={currentServer.name} size="sm" src={currentServer.icon_url ?? undefined} />}
-          <span className="sidebar-title">{currentServer?.name ?? "DSlite"}</span>
-          {currentServer?.is_public && <Badge tone="info">Público</Badge>}
-          {currentServer?.role && <Badge tone={ROLE_TONE[currentServer.role]}>{ROLE_LABEL[currentServer.role]}</Badge>}
+          <h2 className="sidebar-title" title={currentServer?.name}>{currentServer?.name ?? "DSlite"}</h2>
+          {currentServer && (
+            <button
+              ref={serverMenuBtnRef}
+              type="button"
+              className="sidebar-header__menu"
+              title="Menú del servidor"
+              aria-label="Menú del servidor: invitar, ajustes y abandonar"
+              aria-haspopup="menu"
+              aria-expanded={serverMenuOpen}
+              onClick={() => setServerMenuOpen((v) => !v)}
+            >
+              <ChevronDownIcon />
+            </button>
+          )}
+          {currentServer && serverMenuOpen && (
+            <>
+              <div className="ctx-overlay" onMouseDown={() => setServerMenuOpen(false)} />
+              <div
+                className="server-menu"
+                role="menu"
+                aria-label={`Menú de ${currentServer.name}`}
+                onKeyDown={onServerMenuKeyDown}
+              >
+                <p className="server-menu__info">
+                  {currentServer.role ? ROLE_LABEL[currentServer.role] : "Miembro"} · {currentServer.is_public ? "Servidor público" : "Servidor privado"}
+                </p>
+                {serverMenuItem("Invitar gente", <UserPlusIcon />, () => { void createInviteLink(); })}
+                {canManage && serverMenuItem("Ajustes del servidor", <GearIcon />, () => {
+                  setRenameServerName(currentServer.name);
+                  setRenameServerPublic(Boolean(currentServer.is_public));
+                  setModalError(null);
+                  setRenameServerOpen(true);
+                  void loadServerExtras(currentServer.id);
+                })}
+                {canManageChannels && serverMenuItem("Crear canal", <PlusIcon />, () => openNewChannel("text"))}
+                {currentServer.role !== "owner" && serverMenuItem("Abandonar servidor", <LeaveIcon />, askLeaveServer, { danger: true })}
+              </div>
+            </>
+          )}
         </div>
 
-        {currentServer && (
-          <div className="server-actions">
-            {canManage && (
-              <Button
-                type="button" variant="ghost" size="sm"
-                onClick={() => { setRenameServerName(currentServer.name); setRenameServerPublic(Boolean(currentServer.is_public)); setModalError(null); setRenameServerOpen(true); void loadServerExtras(currentServer.id); }}
-              >
-                <GearIcon /> Configuración
-              </Button>
-            )}
-          </div>
-        )}
-
         <div className="sidebar-scroll">
-          <div className="sidebar-section-title">
-            <span>Canales</span>
-            {canManageChannels && (
-              <button
-                type="button"
-                className="icon-btn"
-                title="Crear canal"
-                aria-label="Crear canal"
-                onClick={() => { setModalError(null); setNewChannelPrivate(false); setNewChannelSlowmode(0); setNewChannelMembers([]); setChannelModalOpen(true); }}
-              >
-                +
-              </button>
-            )}
-          </div>
-
           {!currentServer && <p className="sidebar-empty">Todavía no tenés servidores.<br />Creá el primero con el botón +.</p>}
           {currentServer && loadingChannels && <p className="sidebar-empty">Cargando canales…</p>}
           {currentServer && !loadingChannels && channels.length === 0 && (
             <p className="sidebar-empty">Este servidor no tiene canales.</p>
           )}
 
-          <ul className="channel-list">
-            {channels.map((ch) => (
-              <li key={ch.id} className="channel-row-wrap">
-                <div className="channel-row-line">
-                <button
-                  type="button"
-                  className={`channel-row${ch.id === selectedChannelId ? " channel-row--active" : ""}`}
-                  aria-current={ch.id === selectedChannelId ? "true" : undefined}
-                  onClick={() => { setSelectedChannelId(ch.id); setMobileSidebarOpen(false); }}
-                  onDoubleClick={() => { if (ch.type === "voice") void joinVoice(ch); }}
-                  title={ch.type === "voice" ? "Doble click para unirte al canal de voz" : undefined}
-                >
-                  <span aria-hidden="true" className="channel-row__icon">{ch.type === "voice" ? <SpeakerIcon /> : <HashIcon />}</span>
-                  <span className="channel-name">{ch.name}</span>
-                  {ch.is_private && <span className="channel-private" title="Canal privado" aria-label="Canal privado"><LockIcon /></span>}
-                  {!!unread[ch.id] && (
-                    <span className="channel-unread" aria-label={`${unread[ch.id]} sin leer`}>
-                      {unread[ch.id] > 99 ? "99+" : unread[ch.id]}
-                    </span>
+          {currentServer && !loadingChannels && (["text", "voice"] as const).map((kind) => {
+            const list = channels.filter((ch) => ch.type === kind);
+            if (list.length === 0 && !canManageChannels) return null;
+            const label = kind === "text" ? "Texto" : "Voz";
+            return (
+              <section key={kind} className="channel-section" aria-label={`Canales de ${label.toLowerCase()}`}>
+                <div className="sidebar-section-title">
+                  <span>{label}</span>
+                  {canManageChannels && (
+                    <button
+                      type="button"
+                      className="icon-btn sidebar-section-title__add"
+                      title={kind === "text" ? "Crear canal de texto" : "Crear canal de voz"}
+                      aria-label={kind === "text" ? "Crear canal de texto" : "Crear canal de voz"}
+                      onClick={() => openNewChannel(kind)}
+                    >
+                      <PlusIcon />
+                    </button>
                   )}
-                </button>
-                {canManageChannels && (
-                  <button
-                    type="button"
-                    className="icon-btn channel-delete"
-                    title={`Editar canal ${ch.name}`}
-                    aria-label={`Editar canal ${ch.name}`}
-                    onClick={() => {
-                      setEditChannelTarget(ch);
-                      setEditChannelName(ch.name);
-                      setEditChannelTopic(ch.topic);
-                      setEditChannelPrivate(Boolean(ch.is_private));
-                      setEditChannelSlowmode(ch.slowmode_seconds ?? 0);
-                      setEditChannelMembers(ch.member_ids ?? []);
-                      setModalError(null);
-                    }}
-                  >
-                    ✏️
-                  </button>
-                )}
-                {canManageChannels && (
-                  <button
-                    type="button"
-                    className="icon-btn channel-delete"
-                    title={`Borrar canal ${ch.name}`}
-                    aria-label={`Borrar canal ${ch.name}`}
-                    onClick={() =>
-                      setConfirm({
-                        title: `¿Borrar #${ch.name}?`,
-                        body: "Se eliminan el canal y todos sus mensajes. Esta acción no se puede deshacer.",
-                        action: async () => {
-                          await api.deleteChannel(ch.id);
-                          setChannels((prev) => prev.filter((c) => c.id !== ch.id));
-                          if (selectedChannelId === ch.id) { setSelectedChannelId(null); setMessages([]); }
-                          if (joinedVoiceId === ch.id) leaveVoice();
-                        },
-                      })
-                    }
-                  >
-                    ✕
-                  </button>
-                )}
                 </div>
-                {ch.type === "voice" && voiceUsers.some((v) => v.channel_id === ch.id) && (
-                  <ul className="voice-users" aria-label={`Conectados en ${ch.name}`}>
-                    {voiceUsers.filter((v) => v.channel_id === ch.id).map((v) => {
-                      const member = members.find((m) => m.id === v.user_id);
-                      const isMe = v.client_id === myClientIdRef.current;
-                      return (
-                        <li
-                          key={v.client_id}
-                          className={`voice-users__row${(speaking[v.client_id === myClientIdRef.current ? "me" : peerKey(v.user_id, v.client_id)] || !!speakingUsers[peerKey(v.user_id, v.client_id)]) ? " voice-users__row--speaking" : ""}${(isMe ? ownLevel === "soft" : speakingLevel[peerKey(v.user_id, v.client_id)] === "soft") ? " voice-users__row--noisy" : ""}`}
-                          onContextMenu={(e) => openCtxMenu(e, {
-                            id: v.user_id,
-                            username: member?.username ?? "",
-                            display_name: member?.display_name ?? `Usuario ${v.user_id}`,
-                            avatar_url: member?.avatar_url,
-                            name_color: member?.name_color,
-                          })}
-                        >
-                          <span className={`avatar-wrap${(speaking[v.client_id === myClientIdRef.current ? "me" : peerKey(v.user_id, v.client_id)] || !!speakingUsers[peerKey(v.user_id, v.client_id)]) ? " avatar-wrap--speaking" : ""}`}>
-                            <Avatar name={member?.display_name ?? `Usuario ${v.user_id}`} size="sm" src={member?.avatar_url ?? undefined} />
-                          </span>
-                          {(shareAvail[peerKey(v.user_id, v.client_id)] || remoteVideos[peerKey(v.user_id, v.client_id)]) && (
-                            isMe ? (
-                              <span className="voice-users__share" aria-label="Compartiendo pantalla"><MonitorIcon /></span>
-                            ) : (
-                              <button
-                                type="button"
-                                className="icon-btn voice-users__share-btn"
-                                title={`Ver la pantalla de ${member?.display_name ?? "este usuario"}`}
-                                aria-label={`Ver la pantalla de ${member?.display_name ?? "este usuario"}`}
-                                onClick={() => {
-                                  requestWatch(peerKey(v.user_id, v.client_id));
-                                  setSelectedChannelId(v.channel_id);
-                                }}
-                              >
-                                <MonitorIcon />
-                              </button>
-                            )
-                          )}
-                          <span className="voice-users__name" style={member?.name_color ? { color: member.name_color } : undefined}>
-                            {member?.display_name ?? member?.username ?? `Usuario ${v.user_id}`}
-                            {(isMe ? (muted || deafened || forcedMute) : !!mutedPeers[peerKey(v.user_id, v.client_id)] || !!peerSelf[v.client_id]?.muted || !!peerSelf[v.client_id]?.deafened) && <MicIcon off />}
-                            {(isMe ? ownLevel === "soft" : speakingLevel[peerKey(v.user_id, v.client_id)] === "soft") && (
-                              <span className="voice-users__noise" aria-label="Ruido de fondo">ruido</span>
-                            )}
-                          </span>
-                          {(isMe ? yellActive : !!yellUsers[peerKey(v.user_id, v.client_id)]) && (
-                            <span className="voice-users__yell" aria-label="Gritando (yell) a todo el servidor">🗣️</span>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </li>
-            ))}
-          </ul>
-        </div>
-
-        <div className="user-bar">
-          <Avatar name={user.display_name} size="sm" src={user.avatar_url ?? undefined} />
-          <div className="user-bar__info">
-            <span className="user-bar__name" style={user.name_color ? { color: user.name_color } : undefined}>{user.display_name}</span>
-            <span className="user-bar__handle">@{user.username}</span>
-          </div>
-          <button
-            type="button"
-            className="icon-btn"
-            title="Configuración"
-            aria-label="Abrir configuración"
-            onClick={() => { setAudioSettingsOpen(true); void refreshAudioDevices(); }}
-          >
-            <GearIcon />
-          </button>
-          <Button type="button" variant="ghost" size="sm" onClick={onLogout} aria-label="Cerrar sesión" title="Cerrar sesión">
-            ⏻
-          </Button>
+                <ul className="channel-list">
+                  {list.map(renderChannelRow)}
+                </ul>
+              </section>
+            );
+          })}
         </div>
           </>
         )}
+
+        <div className="user-bar user-panel">
+          <UserAvatar userId={user.id} name={user.display_name} size="md" src={user.avatar_url ?? undefined} />
+          <div className="user-panel__info">
+            <span className="user-panel__name" style={user.name_color ? { color: user.name_color } : undefined}>{user.display_name}</span>
+            <span className={`user-panel__status user-panel__status--${myStatus}`} title={`@${user.username}`}>
+              {user.status_text || STATUS_LABEL[myStatus]}
+            </span>
+          </div>
+          <button
+            type="button"
+            className={`user-panel__btn${panelMicOff ? " user-panel__btn--off" : ""}`}
+            title={panelMicOff ? "Activar micrófono" : "Silenciar micrófono"}
+            aria-label="Silenciar micrófono"
+            aria-pressed={panelMicOff}
+            disabled={panelMicLocked}
+            onClick={panelToggleMute}
+          >
+            <MicLineIcon off={panelMicOff} />
+          </button>
+          <button
+            type="button"
+            className={`user-panel__btn${panelDeafened ? " user-panel__btn--off" : ""}`}
+            title={panelDeafened ? "Dejar de ensordecer" : "Ensordecer"}
+            aria-label="Ensordecer"
+            aria-pressed={panelDeafened}
+            onClick={panelToggleDeafen}
+          >
+            <HeadphonesIcon off={panelDeafened} />
+          </button>
+          <button
+            type="button"
+            className="user-panel__btn"
+            title="Ajustes: perfil, apariencia, audio y sesión"
+            aria-label="Ajustes"
+            onClick={() => { setAudioSettingsOpen(true); void refreshAudioDevices(); }}
+          >
+            <SlidersIcon />
+          </button>
+        </div>
       </aside>
 
       {/* ── Área principal ─────────────────────────────────────────────── */}
@@ -3813,7 +4016,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             {dmPeer ? (
               <div className="dm-chat">
                 <header className="dm-chat__header">
-                  <Avatar name={dmPeer.display_name} size="sm" src={dmPeer.avatar_url ?? undefined} />
+                  <UserAvatar userId={dmPeer.id} name={dmPeer.display_name} size="sm" src={dmPeer.avatar_url ?? undefined} />
                   <strong style={dmPeer.name_color ? { color: dmPeer.name_color } : undefined}>{dmPeer.display_name}</strong>
                   <span className="dm-chat__handle">@{dmPeer.username}</span>
                   <span className="voice-stage__spacer" />
@@ -3836,7 +4039,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                     const own = m.from_user_id === user.id;
                     return (
                       <div key={m.id} className={`dm-msg${own ? " dm-msg--own" : ""}`}>
-                        <Avatar name={m.author?.display_name ?? "?"} size="sm" src={m.author?.avatar_url ?? undefined} />
+                        <UserAvatar userId={m.from_user_id} name={m.author?.display_name ?? "?"} size="sm" src={m.author?.avatar_url ?? undefined} />
                         <div className="message__body">
                           <div className="message__head">
                             <span className="message__author" style={m.author?.name_color ? { color: m.author.name_color } : undefined}>
@@ -3965,7 +4168,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                         return (
                           <li key={u.id} className="home__row">
                             <span className="avatar-wrap">
-                              <Avatar name={u.display_name} size="sm" src={u.avatar_url ?? undefined} />
+                              <UserAvatar userId={u.id} name={u.display_name} size="sm" src={u.avatar_url ?? undefined} />
                               <StatusDot status={u.status} />
                             </span>
                             <span className="home__row-info">
@@ -3999,7 +4202,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                     ).map((f) => (
                       <li key={f.user.id} className="home__row">
                         <span className="avatar-wrap">
-                          <Avatar name={f.user.display_name} size="sm" src={f.user.avatar_url ?? undefined} />
+                          <UserAvatar userId={f.user.id} name={f.user.display_name} size="sm" src={f.user.avatar_url ?? undefined} />
                           <StatusDot status={f.online ? (f.user.status ?? "online") : "offline"} />
                         </span>
                         <span className="home__row-info">
@@ -4041,7 +4244,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                       homeFriendsPendingOut.map((f) => (
                         <li key={`out-${f.user.id}`} className="home__row">
                           <span className="avatar-wrap">
-                            <Avatar name={f.user.display_name} size="sm" src={f.user.avatar_url ?? undefined} />
+                            <UserAvatar userId={f.user.id} name={f.user.display_name} size="sm" src={f.user.avatar_url ?? undefined} />
                           </span>
                           <span className="home__row-info">
                             <strong>{f.user.display_name}</strong>
@@ -4131,7 +4334,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                       )}
                       <div className="voice-stage__bar">
                         <span className={`avatar-wrap${(speaking[focusedShareKey === "me" ? "me" : focusedShareKey] || !!speakingUsers[focusedShareKey]) ? " avatar-wrap--speaking" : ""}`}>
-                          <Avatar name={focusedShareKey === "me" ? user.display_name : focusedName} size="sm" src={focusedAvatar ?? undefined} />
+                          <UserAvatar userId={focusedShareKey === "me" ? user.id : Number(focusedShareKey.split(":")[0])} name={focusedShareKey === "me" ? user.display_name : focusedName} size="sm" src={focusedAvatar ?? undefined} />
                         </span>
                         <strong className="voice-stage__who" style={focusedColor ? { color: focusedColor } : undefined}>{focusedName}</strong>
                         <span className="voice-stage__spacer" />
@@ -4216,7 +4419,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                               ref={(el) => { if (el && el.srcObject !== screenStream) el.srcObject = screenStream; }}
                             />
                             <span className="voice-video-tile__label">
-                              <Avatar name={user.display_name} size="sm" src={user.avatar_url ?? undefined} />
+                              <UserAvatar userId={user.id} name={user.display_name} size="sm" src={user.avatar_url ?? undefined} />
                               <span style={user.name_color ? { color: user.name_color } : undefined}>Tu pantalla (vos)</span>
                             </span>
                           </button>
@@ -4238,7 +4441,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                                 ref={(el) => { if (el && el.srcObject !== stream) el.srcObject = stream; }}
                               />
                               <span className="voice-video-tile__label">
-                                <Avatar name={owner?.display_name ?? nameOf(Number(key.split(":")[0]))} size="sm" src={owner?.avatar_url ?? undefined} />
+                                <UserAvatar userId={Number(key.split(":")[0])} name={owner?.display_name ?? nameOf(Number(key.split(":")[0]))} size="sm" src={owner?.avatar_url ?? undefined} />
                                 <span style={owner?.name_color ? { color: owner.name_color } : undefined}>
                                   {owner?.display_name ?? nameOf(Number(key.split(":")[0]))}
                                 </span>
@@ -4346,7 +4549,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                             </span>
                           )}
                           <span className="voice-card__avatar">
-                            <Avatar name={member?.display_name ?? `Usuario ${v.user_id}`} size="lg" src={member?.avatar_url ?? undefined} />
+                            <UserAvatar userId={v.user_id} name={member?.display_name ?? `Usuario ${v.user_id}`} size="lg" src={member?.avatar_url ?? undefined} />
                             {micOff && (
                               <span className="voice-card__off" role="img" aria-label={offLabel}>
                                 {theirDeaf ? <HeadphonesIcon off /> : <MicLineIcon off />}
@@ -4561,7 +4764,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                         </time>
                       </span>
                     ) : (
-                      <Avatar name={m.author?.display_name ?? m.author?.username ?? "?"} size="sm" src={m.author?.avatar_url ?? undefined} />
+                      <UserAvatar userId={m.author_id} name={m.author?.display_name ?? m.author?.username ?? "?"} size="sm" src={m.author?.avatar_url ?? undefined} />
                     )}
                     <div className="message__body">
                       {!grouped && (
@@ -4748,7 +4951,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             .map((m) => (
               <li key={m.id} className="member-row" onContextMenu={(e) => openCtxMenu(e, m)}>
                 <span className="avatar-wrap">
-                  <Avatar name={m.display_name} size="sm" src={m.avatar_url ?? undefined} />
+                  <UserAvatar userId={m.id} name={m.display_name} size="sm" src={m.avatar_url ?? undefined} />
                   <StatusDot status={m.status} />
                 </span>
                 <div className="member-row__info">
@@ -4879,7 +5082,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       {dmCall && (
         <div className="dm-call" role="dialog" aria-label="Llamada directa">
           <span className={speaking[`dm:${dmCall.callId}`] || speaking["me-dm"] ? "dm-call__avatar dm-call__avatar--speaking" : "dm-call__avatar"}>
-            <Avatar name={dmCall.peerName} size="lg" src={dmCall.peerAvatar ?? undefined} />
+            <UserAvatar userId={dmCall.peerUserId} name={dmCall.peerName} size="lg" src={dmCall.peerAvatar ?? undefined} />
           </span>
           <div className="dm-call__info">
             <strong style={dmCall.peerColor ? { color: dmCall.peerColor } : undefined}>{dmCall.peerName}</strong>
@@ -5110,24 +5313,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           <div className="server-settings-danger">
             <span className="server-settings-danger__title">Abandonar servidor</span>
             <p>Dejás de ser miembro y perdés acceso a sus canales y mensajes.</p>
-            <Button
-              type="button" variant="danger" size="sm"
-              onClick={() => {
-                const srv = currentServer;
-                setRenameServerOpen(false);
-                setConfirm({
-                  title: `¿Abandonar “${srv.name}”?`,
-                  body: "Dejás de ser miembro y perdés acceso a sus canales y mensajes.",
-                  action: async () => {
-                    const remaining = servers.filter((s) => s.id !== srv.id);
-                    await api.removeMember(srv.id, user.id);
-                    setServers(remaining);
-                    setHomeOpen(false);
-                    if (selectedServerId === srv.id) setSelectedServerId(remaining[0]?.id ?? null);
-                  },
-                });
-              }}
-            >
+            <Button type="button" variant="danger" size="sm" onClick={askLeaveServer}>
               Abandonar servidor
             </Button>
           </div>
@@ -5364,13 +5550,18 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
         onClose={() => setAudioSettingsOpen(false)}
         title="Configuración"
         footer={
-          <Button type="button" onClick={() => setAudioSettingsOpen(false)}>Listo</Button>
+          <>
+            <Button type="button" variant="ghost" className="settings-logout" leftIcon={<LeaveIcon />} onClick={onLogout}>
+              Cerrar sesión
+            </Button>
+            <Button type="button" onClick={() => setAudioSettingsOpen(false)}>Listo</Button>
+          </>
         }
       >
         <div className="audio-settings">
           <span className="profile-field-label">Perfil</span>
           <div className="profile-avatar-row">
-            <Avatar name={user.display_name} size="lg" src={user.avatar_url ?? undefined} />
+            <UserAvatar userId={user.id} name={user.display_name} size="lg" src={user.avatar_url ?? undefined} />
             <div className="profile-avatar-row__actions">
               <Button
                 type="button" variant="secondary" size="sm"
@@ -5667,7 +5858,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
         {modalError && <Alert tone="danger">{modalError}</Alert>}
         <p className="modal-hint">Tu nombre para mostrar en servidores y mensajes. Tu usuario de acceso sigue siendo <strong>@{user.username}</strong>.</p>
         <div className="profile-avatar-row">
-          <Avatar name={profileName || user.display_name} size="lg" src={user.avatar_url ?? undefined} />
+          <UserAvatar userId={user.id} name={profileName || user.display_name} size="lg" src={user.avatar_url ?? undefined} />
           <div className="profile-avatar-row__actions">
             <Button type="button" variant="secondary" size="sm" loading={modalLoading} onClick={() => avatarInputRef.current?.click()}>
               📷 Subir foto
@@ -5797,7 +5988,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                   aria-pressed={inviteTargetId === m.id}
                   onClick={() => setInviteTargetId(m.id)}
                 >
-                  <Avatar name={m.display_name} size="sm" src={m.avatar_url ?? undefined} />
+                  <UserAvatar userId={m.id} name={m.display_name} size="sm" src={m.avatar_url ?? undefined} />
                   <span style={m.name_color ? { color: m.name_color } : undefined}>{m.display_name} <span className="invite-row__handle">@{m.username}</span></span>
                   {already && <span className="invite-row__already">ya está en el canal</span>}
                 </button>
@@ -5951,7 +6142,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           <ul className="pinned-list">
             {pinnedMessages.map((m) => (
               <li key={m.id} className="pinned-item">
-                <Avatar name={m.author?.display_name ?? "?"} size="sm" src={m.author?.avatar_url ?? undefined} />
+                <UserAvatar userId={m.author_id} name={m.author?.display_name ?? "?"} size="sm" src={m.author?.avatar_url ?? undefined} />
                 <div className="pinned-item__body">
                   <strong style={m.author?.name_color ? { color: m.author.name_color } : undefined}>
                     {m.author?.display_name ?? "Usuario"}
@@ -5987,7 +6178,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             const outgoing = f.status === "pending" && f.requested_by === user.id;
             return (
               <li key={f.user.id} className="discover-row">
-                <Avatar name={f.user.display_name} size="md" src={f.user.avatar_url ?? undefined} />
+                <UserAvatar userId={f.user.id} name={f.user.display_name} size="md" src={f.user.avatar_url ?? undefined} />
                 <div className="discover-row__info">
                   <strong style={f.user.name_color ? { color: f.user.name_color } : undefined}>{f.user.display_name}</strong>
                   <span>@{f.user.username} · {f.status === "accepted" ? "Amigo" : incoming ? "Te envió solicitud" : "Solicitud enviada"}</span>
@@ -6031,7 +6222,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           <div className="ctx-overlay" onMouseDown={() => setCtxMenu(null)} />
           <div className="ctx-menu" style={{ left: ctxMenu.x, top: ctxMenu.y }} role="menu" onMouseDown={(e) => e.stopPropagation()}>
             <div className="ctx-menu__header">
-              <Avatar name={ctxMenu.snap.display_name} size="sm" src={ctxMenu.snap.avatar_url ?? undefined} />
+              <UserAvatar userId={ctxMenu.snap.id} name={ctxMenu.snap.display_name} size="sm" src={ctxMenu.snap.avatar_url ?? undefined} />
               <div className="ctx-menu__head-info">
                 <strong style={ctxMenu.snap.name_color ? { color: ctxMenu.snap.name_color } : undefined}>{ctxMenu.snap.display_name}</strong>
                 <span>@{ctxMenu.snap.username}{ctxMember ? ` · ${ctxMember.role_name ?? ROLE_LABEL[ctxMember.role]}` : ""}</span>
