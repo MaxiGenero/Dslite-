@@ -277,14 +277,15 @@ export function serverRoutes(app, hub) {
          WHERE m.server_id = ? ORDER BY m.joined_at`,
       )
       .all(id);
-    const roleNames = new Map(
-      db.prepare("SELECT id, name FROM roles WHERE server_id = ?").all(id).map((r) => [r.id, r.name]),
+    const roleInfo = new Map(
+      db.prepare("SELECT id, name, color FROM roles WHERE server_id = ?").all(id).map((r) => [r.id, r]),
     );
     return rows.map((r) => ({
       ...presentUser(r),
       role: r.role,
       role_id: r.role_id ?? null,
-      role_name: r.role_id ? (roleNames.get(r.role_id) ?? null) : null,
+      role_name: r.role_id ? (roleInfo.get(r.role_id)?.name ?? null) : null,
+      role_color: r.role_id ? (roleInfo.get(r.role_id)?.color ?? null) : null,
       permissions: permissionsOf(id, r.id),
       can_yell: r.role === "owner" || r.role === "admin" || Boolean(r.can_yell),
       joined_at: r.joined_at,

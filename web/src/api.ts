@@ -106,6 +106,7 @@ export interface Member extends User {
   role: MemberRole;
   role_id?: number | null;
   role_name?: string | null;
+  role_color?: string | null;
   permissions?: number;
   can_yell?: boolean;
   joined_at?: string;

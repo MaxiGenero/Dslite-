@@ -1636,6 +1636,25 @@
   padding: 0 3px;
   font-weight: var(--ds-font-weight-semibold);
 }
+.message--highlight {
+  background: color-mix(in srgb, var(--ds-color-brand-500) 18%, transparent);
+  border-radius: var(--ds-radius-sm);
+}
+/* RobRun: marca de agua gigante de fondo en Inicio (la sala de voz tiene la suya: voice-room__mark) */
+[data-theme="robrun"] .home { position: relative; }
+[data-theme="robrun"] .home::before {
+  position: absolute;
+  font-family: "Barlow Condensed", "Roboto Condensed", sans-serif;
+  font-style: italic;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: rgb(255 255 255 / 0.05);
+  pointer-events: none;
+  z-index: 0;
+  line-height: 1;
+}
+[data-theme="robrun"] .home::before { content: "DSlite"; font-size: clamp(6rem, 22vw, 15rem); right: 2%; top: 40%; }
+[data-theme="robrun"] .home > * { position: relative; z-index: 1; }
 .composer__reply-bar {
   display: flex;
   align-items: center;
