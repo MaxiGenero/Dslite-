@@ -259,8 +259,8 @@ fn start_mixer_naming_thread() {}
 /// sistema (por eso las teclas asignadas "no se podían usar" en otras apps).
 #[cfg(target_os = "windows")]
 mod keyboard_hook {
-    use std::collections::HashMap;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Mutex, OnceLock};
 
     use tauri::Emitter;
@@ -291,6 +291,12 @@ mod keyboard_hook {
     static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
     static STATUS: OnceLock<Mutex<String>> = OnceLock::new();
     static FIRST_CALLBACK: AtomicBool = AtomicBool::new(false);
+    static QUEUE: OnceLock<Mutex<VecDeque<(String, bool)>>> = OnceLock::new();
+    static CALLBACK_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+    fn queue() -> &'static Mutex<VecDeque<(String, bool)>> {
+        QUEUE.get_or_init(|| Mutex::new(VecDeque::new()))
+    }
 
     fn state() -> &'static Mutex<State> {
         STATE.get_or_init(|| Mutex::new(State::default()))
@@ -452,15 +458,34 @@ mod keyboard_hook {
         m
     }
 
+    /// El callback NUNCA hace IPC directo (bloquearse en el callback puede
+    /// superar el timeout interno de Windows y el hook se retira en
+    /// silencio): solo encola y un hilo aparte reenvía al front.
     fn emit(id: &str, pressed: bool) {
-        if let Some(app) = APP.get() {
-            let _ = app.emit(
-                "hotkey",
-                serde_json::json!({
-                    "id": id,
-                    "state": if pressed { "pressed" } else { "released" }
-                }),
-            );
+        queue().lock().unwrap().push_back((id.to_string(), pressed));
+    }
+
+    fn forwarder_loop() {
+        loop {
+            let item = queue().lock().unwrap().pop_front();
+            match item {
+                Some((id, pressed)) => {
+                    if let Some(app) = APP.get() {
+                        let _ = app.emit(
+                            "hotkey",
+                            serde_json::json!({
+                                "id": id,
+                                "state": if pressed { "pressed" } else { "released" }
+                            }),
+                        );
+                    }
+                    set_status(format!(
+                        "Hook activo · última tecla: {id} ({})",
+                        if pressed { "presionada" } else { "soltada" }
+                    ));
+                }
+                None => std::thread::sleep(std::time::Duration::from_millis(5)),
+            }
         }
     }
 
@@ -494,11 +519,18 @@ mod keyboard_hook {
                         if let Some(id) = action {
                             if is_down && !FIRST_CALLBACK.swap(true, Ordering::SeqCst) {
                                 log_line(&format!("hook callback OK (vk={vk:x}, accion={id})"));
-                                set_status(format!(
-                                    "Hook activo · última tecla recibida: {id}"
-                                ));
                             }
                             emit(&id, is_down);
+                        } else if is_down {
+                            // Diagnóstico: pulsaciones que llegan al hook sin
+                            // coincidir con ningún binding (solo las primeras 10).
+                            let n = CALLBACK_COUNT.fetch_add(1, Ordering::SeqCst);
+                            if n < 10 {
+                                let blen = state().lock().unwrap().bindings.len();
+                                log_line(&format!(
+                                    "callback sin match vk={vk:x} mods={mods} (bindings={blen})"
+                                ));
+                            }
                         }
                         // La tecla SIGUE su curso a la app enfocada: nunca se suprime.
                     }
@@ -510,6 +542,7 @@ mod keyboard_hook {
 
     pub fn start(app: tauri::AppHandle) {
         let _ = APP.set(app);
+        std::thread::spawn(forwarder_loop);
         std::thread::spawn(move || unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let mut msg: MSG = std::mem::zeroed();

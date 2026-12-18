@@ -121,6 +121,28 @@ function comboFromEvent(e: globalThis.KeyboardEvent): string | null {
   return [...mods, k].join("+");
 }
 
+function toAccelerator(combo: string): string | null {
+  if (!combo) return null;
+  return combo.split("+").map((p) => {
+    if (p === "Control") return "Ctrl";
+    if (p === "Meta") return "Super";
+    if (p === "Ñ") return "Semicolon";
+    if (p === "|") return "Backslash";
+    if (/^[A-Z]$/.test(p)) return `Key${p}`;
+    if (/^\d$/.test(p)) return `Digit${p}`;
+    return p;
+  }).join("+");
+}
+
+// Combos que además se registran por RegisterHotKey (respaldo del hook):
+// solo con Ctrl/Alt/Meta o teclas F, que no bloquean escritura normal.
+function isGlobalCombo(combo: string): boolean {
+  if (!combo) return false;
+  const parts = combo.split("+");
+  if (parts.some((p) => p === "Control" || p === "Alt" || p === "Meta")) return true;
+  return /^F\d{1,2}$/.test(parts[parts.length - 1]);
+}
+
 function isEditableTarget(e: globalThis.KeyboardEvent): boolean {
   const t = e.target as HTMLElement | null;
   return !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
@@ -696,6 +718,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   // que el listener (registrado una sola vez por cambio de teclas) siempre
   // llame a los toggles con el estado actual, sin re-registrar todo.
   const hotkeyActionRef = useRef<(id: string, state: string) => void>(() => undefined);
+  const lastHotkeyRef = useRef<Map<string, number>>(new Map());
   const micAudioSeenRef = useRef<Set<string>>(new Set());
   const voiceMicChainRef = useRef<{ stream: MediaStream; gain: GainNode; gate: GainNode } | null>(null);
   const dmMicChainRef = useRef<{ stream: MediaStream; gain: GainNode; gate: GainNode } | null>(null);
@@ -1966,6 +1989,12 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   // Acción del atajo global, siempre con el estado del último render: el
   // listener no necesita re-registrarse cuando cambia el muteo.
   hotkeyActionRef.current = (id, state) => {
+    // Dedupe entre vías (hook + RegisterHotKey disparan casi a la vez):
+    // el mismo evento repetido en <400ms se ignora para no togglear 2 veces.
+    const dedupeKey = `${id}:${state}`;
+    const nowTs = Date.now();
+    if (nowTs - (lastHotkeyRef.current.get(dedupeKey) ?? 0) < 400) return;
+    lastHotkeyRef.current.set(dedupeKey, nowTs);
     // Escribiendo en un campo de la propia app CON FOCO, la tecla es para
     // el texto: no disparar la acción (el hook la deja pasar igual al
     // campo). En un juego u otra app al frente —aunque DSlite quede visible
@@ -2005,45 +2034,69 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     let unlisten: (() => void) | undefined;
     let cancelled = false;
     (async () => {
-      try {
-        const { invoke } = await import("@tauri-apps/api/core");
-        const { listen } = await import("@tauri-apps/api/event");
-        const inCall = joinedVoiceId !== null || dmCall !== null;
-        const sentCombos: string[] = [];
-        const regCombo = (combo: string, enabled = true): string | null => {
-          if (!inCall || !enabled || !combo) return null;
-          sentCombos.push(combo);
-          return combo; // el hook de Rust mapea el combo lógico a VK
-        };
-        const errors = await invoke<string[]>("set_hook_keys", {
-          muteKey: capturingKey === "mute" ? null : regCombo(audioSettings.muteKey),
-          pttKey: capturingKey === "ptt" ? null : regCombo(audioSettings.pttKey, audioSettings.pttEnabled),
-          yellToggleKey: capturingKey === "yell-toggle" ? null : regCombo(audioSettings.yellToggleKey),
-          yellPttKey: capturingKey === "yell-ptt" ? null : regCombo(audioSettings.yellPttKey),
-        });
-        if (cancelled) return;
-        globalCombosRef.current = new Set(sentCombos);
-        if (errors && errors.length > 0) {
-          console.warn("[hotkeys] atajos que no se pudieron registrar:", errors);
-          pushToast({
-            title: "Atajo de teclado",
-            text: `No se pudo registrar globalmente: ${errors.join(" · ")}. Revisá que otra app no esté usando esa combinación.`,
-            durationMs: 12000,
+      for (let attempt = 0; attempt < 3 && !cancelled; attempt++) {
+        try {
+          const { invoke } = await import("@tauri-apps/api/core");
+          const { listen } = await import("@tauri-apps/api/event");
+          const inCall = joinedVoiceId !== null || dmCall !== null;
+          const sentCombos: string[] = [];
+          const regCombo = (combo: string, enabled = true): string | null => {
+            if (!inCall || !enabled || !combo) return null;
+            sentCombos.push(combo);
+            return combo; // el hook de Rust mapea el combo lógico a VK
+          };
+          const errors = await invoke<string[]>("set_hook_keys", {
+            muteKey: capturingKey === "mute" ? null : regCombo(audioSettings.muteKey),
+            pttKey: capturingKey === "ptt" ? null : regCombo(audioSettings.pttKey, audioSettings.pttEnabled),
+            yellToggleKey: capturingKey === "yell-toggle" ? null : regCombo(audioSettings.yellToggleKey),
+            yellPttKey: capturingKey === "yell-ptt" ? null : regCombo(audioSettings.yellPttKey),
           });
+          if (cancelled) return;
+          globalCombosRef.current = new Set(sentCombos);
+          if (attempt === 0 && errors && errors.length > 0) {
+            console.warn("[hotkeys] atajos que no se pudieron registrar:", errors);
+            pushToast({
+              title: "Atajo de teclado",
+              text: `No se pudo registrar globalmente: ${errors.join(" · ")}. Revisá que otra app no esté usando esa combinación.`,
+              durationMs: 12000,
+            });
+          }
+          // Respaldo por RegisterHotKey SOLO para combos con Ctrl/Alt/F
+          // (mismo evento "hotkey"; el handler deduplica si disparan las
+          // dos vías). Si el hook fallara en esta PC, el muteo en segundo
+          // plano sigue funcionando para esas combinaciones.
+          const regGlobal = (combo: string, enabled = true): string | null =>
+            !inCall || !enabled || !combo || !isGlobalCombo(combo) ? null : toAccelerator(combo);
+          try {
+            await invoke("set_hotkeys", {
+              muteKey: capturingKey === "mute" ? null : regGlobal(audioSettings.muteKey),
+              pttKey: capturingKey === "ptt" ? null : regGlobal(audioSettings.pttKey, audioSettings.pttEnabled),
+              yellToggleKey: capturingKey === "yell-toggle" ? null : regGlobal(audioSettings.yellToggleKey),
+              yellPttKey: capturingKey === "yell-ptt" ? null : regGlobal(audioSettings.yellPttKey),
+            });
+          } catch {
+            // El respaldo es opcional: el hook es la vía principal.
+          }
+          if (cancelled) return;
+          unlisten = await listen<{ id: string; state: string }>("hotkey", (e) => {
+            hotkeyActionRef.current(e.payload.id, e.payload.state);
+          });
+          if (cancelled) {
+            unlisten?.();
+            return;
+          }
+          inTauriGlobalRef.current = true;
+          break;
+        } catch (err) {
+          if (attempt < 2 && !cancelled) {
+            await new Promise((r) => setTimeout(r, 1500));
+            continue;
+          }
+          // Sin registro global: queda el handler local (solo con la app en primer plano).
+          inTauriGlobalRef.current = false;
+          globalCombosRef.current = new Set();
+          console.warn("[hotkeys] no se pudieron registrar los atajos globales", err);
         }
-        unlisten = await listen<{ id: string; state: string }>("hotkey", (e) => {
-          hotkeyActionRef.current(e.payload.id, e.payload.state);
-        });
-        if (cancelled) {
-          unlisten?.();
-          return;
-        }
-        inTauriGlobalRef.current = true;
-      } catch (err) {
-        // Sin registro global: queda el handler local (solo con la app en primer plano).
-        inTauriGlobalRef.current = false;
-        globalCombosRef.current = new Set();
-        console.warn("[hotkeys] no se pudieron registrar los atajos globales", err);
       }
     })();
     return () => {
