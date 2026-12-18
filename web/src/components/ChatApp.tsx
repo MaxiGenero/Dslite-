@@ -718,10 +718,6 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   const stageRef = useRef<HTMLDivElement | null>(null);
   const voiceUsersRef = useRef<VoiceUser[]>([]);
   const yellActiveRef = useRef(false);
-  const inTauriGlobalRef = useRef(false);
-  // Combos efectivamente registrados a nivel sistema: el handler local los
-  // saltea para no duplicar; el resto (teclas sueltas) se atiende localmente.
-  const globalCombosRef = useRef<Set<string>>(new Set());
   const dmPeerRef = useRef<User | null>(null);
   const dmScrollRef = useRef<HTMLDivElement | null>(null);
   const screenWatchersRef = useRef<Map<number, boolean>>(new Map());
@@ -1972,30 +1968,25 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       if (e.repeat) return;
       const combo = comboFromEvent(e);
       if (!combo || blockedByTyping(combo, e.target)) return;
-      // En escritorio, los combos que observa el hook de bajo nivel (solo
-      // durante una llamada) ya disparan la acción desde Rust —funciona
-      // en bandeja y sin bloquear la tecla en otras apps—: no duplicar acá.
-      // El resto se atiende localmente, solo con DSlite en primer plano.
-      if (inTauriGlobalRef.current && globalCombosRef.current.has(combo)) return;
-      if (audioSettings.yellToggleKey && combo === audioSettings.yellToggleKey) {
-        e.preventDefault();
-        if (joinedVoiceRef.current) setYellToggleOn((v) => !v);
-      } else if (audioSettings.yellPttKey && combo === audioSettings.yellPttKey) {
-        e.preventDefault();
-        if (joinedVoiceRef.current) setYellHeld(true);
-      } else if (audioSettings.pttEnabled && combo === audioSettings.pttKey) {
-        e.preventDefault();
-        setPttHeld(true);
-      } else if (audioSettings.muteKey && combo === audioSettings.muteKey) {
-        e.preventDefault();
-        if (dmCallRef.current) toggleDmMute();
-        else if (joinedVoiceRef.current) toggleMute();
-      }
+      // Con DSlite al frente la tecla la atiende SIEMPRE la ventana, también
+      // en escritorio: el hook de Rust no recibe las teclas de nuestra propia
+      // ventana enfocada (en la PC de Lucas, con la app al frente, el hook.log
+      // no registró ni la tecla que se estaba grabando), y antes acá se
+      // salteaban "porque las atiende el hook", así que nadie las tomaba.
+      // Si el hook también la ve, hotkeyActionRef descarta el aviso repetido.
+      const id = audioSettings.yellToggleKey && combo === audioSettings.yellToggleKey ? "yell-toggle"
+        : audioSettings.yellPttKey && combo === audioSettings.yellPttKey ? "yell-ptt"
+          : audioSettings.pttEnabled && combo === audioSettings.pttKey ? "ptt"
+            : audioSettings.muteKey && combo === audioSettings.muteKey ? "mute"
+              : null;
+      if (!id) return;
+      e.preventDefault();
+      hotkeyActionRef.current(id, "pressed");
     }
     function onKeyUp(e: globalThis.KeyboardEvent) {
       const combo = comboFromEvent(e);
-      if (audioSettings.pttEnabled && combo === audioSettings.pttKey) setPttHeld(false);
-      if (combo && combo === audioSettings.yellPttKey) setYellHeld(false);
+      if (audioSettings.pttEnabled && combo === audioSettings.pttKey) hotkeyActionRef.current("ptt", "released");
+      if (combo && combo === audioSettings.yellPttKey) hotkeyActionRef.current("yell-ptt", "released");
     }
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
@@ -2010,12 +2001,17 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   // Acción del atajo global, siempre con el estado del último render: el
   // listener no necesita re-registrarse cuando cambia el muteo.
   hotkeyActionRef.current = (id, state) => {
-    // Dedupe entre vías (hook + RegisterHotKey disparan casi a la vez):
-    // el mismo evento repetido en <400ms se ignora para no togglear 2 veces.
-    const dedupeKey = `${id}:${state}`;
-    const nowTs = Date.now();
-    if (nowTs - (lastHotkeyRef.current.get(dedupeKey) ?? 0) < 400) return;
-    lastHotkeyRef.current.set(dedupeKey, nowTs);
+    // Una misma pulsación puede avisar por dos vías casi a la vez (ventana +
+    // hook, o hook + RegisterHotKey). En las teclas que ALTERNAN (silencio,
+    // yell fijo) el segundo aviso en <400 ms se descarta para no alternar dos
+    // veces. Las de mantener (PTT, yell PTT) no lo necesitan —marcar
+    // "apretada" dos veces da lo mismo— y descartar ahí se comía una
+    // re-pulsación rápida: soltar y volver a apretar dejaba el micrófono cerrado.
+    if (state === "pressed" && (id === "mute" || id === "yell-toggle")) {
+      const nowTs = Date.now();
+      if (nowTs - (lastHotkeyRef.current.get(id) ?? 0) < 400) return;
+      lastHotkeyRef.current.set(id, nowTs);
+    }
     // Escribiendo en un campo de la propia app CON FOCO, la tecla es para
     // el texto: no disparar la acción (el hook la deja pasar igual al
     // campo). En un juego u otra app al frente —aunque DSlite quede visible
@@ -2035,7 +2031,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
       setPttHeld(state === "pressed");
     } else if (id === "yell-toggle" && state === "pressed" && joinedVoiceRef.current) {
       setYellToggleOn((v) => !v);
-    } else if (id === "yell-ptt") {
+    } else if (id === "yell-ptt" && (state !== "pressed" || joinedVoiceRef.current)) {
       setYellHeld(state === "pressed");
     }
   };
@@ -2063,10 +2059,8 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
           const { invoke } = await import("@tauri-apps/api/core");
           const { listen } = await import("@tauri-apps/api/event");
           const inCall = joinedVoiceId !== null || dmCall !== null;
-          const sentCombos: string[] = [];
           const regCombo = (combo: string, enabled = true): string | null => {
             if (!inCall || !enabled || !combo) return null;
-            sentCombos.push(combo);
             return combo; // el hook de Rust mapea el combo lógico a VK
           };
           const errors = await invoke<string[]>("set_hook_keys", {
@@ -2076,7 +2070,6 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             yellPttKey: capturingKey === "yell-ptt" ? null : regCombo(audioSettings.yellPttKey),
           });
           if (cancelled) return;
-          globalCombosRef.current = new Set(sentCombos);
           if (attempt === 0 && errors && errors.length > 0) {
             console.warn("[hotkeys] atajos que no se pudieron registrar:", errors);
             pushToast({
@@ -2109,7 +2102,6 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             unlisten?.();
             return;
           }
-          inTauriGlobalRef.current = true;
           break;
         } catch (err) {
           if (attempt < 2 && !cancelled) {
@@ -2117,8 +2109,6 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
             continue;
           }
           // Sin registro global: queda el handler local (solo con la app en primer plano).
-          inTauriGlobalRef.current = false;
-          globalCombosRef.current = new Set();
           console.warn("[hotkeys] no se pudieron registrar los atajos globales", err);
         }
       }
@@ -2126,8 +2116,6 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     return () => {
       cancelled = true;
       unlisten?.();
-      inTauriGlobalRef.current = false;
-      globalCombosRef.current = new Set();
     };
   }, [audioSettings.muteKey, audioSettings.pttKey, audioSettings.pttEnabled, audioSettings.yellToggleKey, audioSettings.yellPttKey, capturingKey, joinedVoiceId, dmCall?.callId]);
 
