@@ -88,6 +88,7 @@ interface AudioSettings {
   autoGainControl: boolean;
   inputProfile: InputProfile;
   autoSensitivity: boolean; // Personalizado: umbral automático según el ruido de fondo
+  enhancedFiltering: boolean; // Personalizado: filtro espectral anti-ruido (ventilador/fondo)
   sensitivityDb: number; // Personalizado: umbral manual de la detección de voz (dBFS)
   voiceJoinSound: boolean; // tonito cuando alguien entra a un canal de voz
   voiceLeaveSound: boolean; // tonito cuando alguien sale de un canal de voz
@@ -109,6 +110,7 @@ const DEFAULT_AUDIO: AudioSettings = {
   autoGainControl: true,
   inputProfile: "isolation",
   autoSensitivity: true,
+  enhancedFiltering: true,
   sensitivityDb: -50,
   voiceJoinSound: true,
   voiceLeaveSound: true,
@@ -198,12 +200,20 @@ const INPUT_PROFILES: { id: InputProfile; title: string; desc: string }[] = [
 // Lo que realmente se usa según el perfil de entrada.
 function effectiveInput(s: AudioSettings) {
   if (s.inputProfile === "studio") {
-    return { echoCancellation: false, noiseSuppression: false, autoGainControl: false, gate: false, auto: true, thresholdDb: s.sensitivityDb };
+    return { echoCancellation: false, noiseSuppression: false, autoGainControl: false, gate: false, auto: true, thresholdDb: s.sensitivityDb, enhanced: false };
   }
   if (s.inputProfile === "custom") {
-    return { echoCancellation: s.echoCancellation, noiseSuppression: s.noiseSuppression, autoGainControl: s.autoGainControl, gate: true, auto: s.autoSensitivity, thresholdDb: s.sensitivityDb };
+    return {
+      echoCancellation: s.echoCancellation,
+      noiseSuppression: s.noiseSuppression,
+      autoGainControl: s.autoGainControl,
+      gate: true,
+      auto: s.autoSensitivity,
+      thresholdDb: s.sensitivityDb,
+      enhanced: s.enhancedFiltering,
+    };
   }
-  return { echoCancellation: true, noiseSuppression: true, autoGainControl: true, gate: true, auto: true, thresholdDb: s.sensitivityDb };
+  return { echoCancellation: true, noiseSuppression: true, autoGainControl: true, gate: true, auto: true, thresholdDb: s.sensitivityDb, enhanced: true };
 }
 
 // Cadena del micrófono propio: fuente → gate (AudioWorklet) → volumen → envío.
@@ -1000,7 +1010,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
   function gateParamsFor(key: "me" | "me-dm" | "test"): MicGateParams {
     const eff = effectiveInput(audioSettings);
     const enabled = eff.gate && (key === "test" || (!audioSettings.pttEnabled && !(key === "me" && yellActiveRef.current)));
-    return { enabled, auto: eff.auto, thresholdDb: eff.thresholdDb };
+    return { enabled, auto: eff.auto, thresholdDb: eff.thresholdDb, enhanced: eff.enhanced };
   }
 
   function onOwnMicReport(key: string, r: MicGateReport) {
@@ -1115,7 +1125,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
     setMicGateParams(micTestRef.current?.chain?.gate, gateParamsFor("test"));
     // gateParamsFor lee los ajustes del render actual (incluidos en deps).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [audioSettings.inputProfile, audioSettings.autoSensitivity, audioSettings.sensitivityDb, audioSettings.pttEnabled, yellActive, joinedVoiceId, dmCall?.callId, micTestOn, micEpoch]);
+  }, [audioSettings.inputProfile, audioSettings.autoSensitivity, audioSettings.sensitivityDb, audioSettings.enhancedFiltering, audioSettings.pttEnabled, yellActive, joinedVoiceId, dmCall?.callId, micTestOn, micEpoch]);
 
   // Cambiar de micrófono o de perfil (filtros del navegador) en plena
   // llamada: se pide el micrófono de nuevo y se engancha a la MISMA cadena,
@@ -2400,7 +2410,7 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
         let soft = false;
         if (rep && now - rep.at < 400) {
           voice = rep.voice;
-          soft = !voice && rep.db > rep.thresholdDb - 8;
+          soft = !voice && rep.db > rep.thresholdDb - 5;
         } else if (analysersRef.current.has(key)) {
           const analyser = analysersRef.current.get(key)!;
           const data = new Float32Array(analyser.fftSize);
@@ -6148,6 +6158,12 @@ export function ChatApp({ user, theme, onThemeChange, onLogout, onUserUpdated }:
                 description="Iguala tu volumen automáticamente. Desactivala si te escuchan muy bajo."
                 checked={audioSettings.autoGainControl}
                 onChange={(e) => setAudioSettings((s) => ({ ...s, autoGainControl: e.target.checked }))}
+              />
+              <Checkbox
+                label="Filtro anti-ruido (ventilador y fondo)"
+                description="Supresión espectral automática: baja el ventilador y el murmullo de fondo sin tocar tu voz."
+                checked={audioSettings.enhancedFiltering}
+                onChange={(e) => setAudioSettings((s) => ({ ...s, enhancedFiltering: e.target.checked }))}
               />
               <Switch
                 label="Sensibilidad automática"
